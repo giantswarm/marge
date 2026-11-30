@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/giantswarm/mcp-toolkit/brand"
-	"github.com/giantswarm/mcp-toolkit/tooldesc"
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/google/go-github/v93/github"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -116,7 +116,7 @@ func newMCPServer(newClient clientFactory, options ...server.ServerOption) *serv
 	mcpServer := server.NewMCPServer(
 		"marge",
 		version,
-		append([]server.ServerOption{server.WithToolCapabilities(true), brand.WithGiantSwarmIcon()}, options...)...,
+		append([]server.ServerOption{server.WithToolCapabilities(true), brandmcpgo.WithGiantSwarmIcon()}, options...)...,
 	)
 
 	tools := toolset{newClient: newClient}
@@ -136,7 +136,7 @@ func newMCPServer(newClient clientFactory, options ...server.ServerOption) *serv
 // which is outside this server.
 func listTool() mcp.Tool {
 	return mcp.NewTool("list",
-		tooldesc.Describe("List the open bot PRs of a team or query scope with each PR's classification, label, bot kind and age.",
+		tooldescmcpgo.Describe("List the open bot PRs of a team or query scope with each PR's classification, label, bot kind and age.",
 			"By default it reads back the class the last sweep stored in each PR's marge/<class> label: what the last sweep decided, not what a sweep would decide now. "+
 				"refresh: true runs the sweep's classify step on a dry run instead. "+
 				"unclassified means no sweep has labelled that PR, not that it needs nothing: call again with refresh: true. "+
@@ -158,7 +158,7 @@ func listTool() mcp.Tool {
 
 func remedyTool() mcp.Tool {
 	return mcp.NewTool("remedy",
-		tooldesc.Describe("Remedy one bot PR: classify it and apply the catalogue rule that matches, through that rule's action and its guards.",
+		tooldescmcpgo.Describe("Remedy one bot PR: classify it and apply the catalogue rule that matches, through that rule's action and its guards.",
 			"The sweep's classify, remedy and mark steps on one PR, with its guards, refusals and evidence comment; a rule's action may close the PR or rewrite required checks. "+
 				"Naming a rule only removes the others from the contest: it still has to match. "+
 				"When nothing matches, nothing is written and the failure is reported under unhandled."),
@@ -184,7 +184,7 @@ func remedyTool() mcp.Tool {
 
 func rescueTool() mcp.Tool {
 	return mcp.NewTool("rescue",
-		tooldesc.Describe("Rescue handoff for one bot PR: apply the matching catalogue rule, else decide whether the PR may be rescued.",
+		tooldescmcpgo.Describe("Rescue handoff for one bot PR: apply the matching catalogue rule, else decide whether the PR may be rescued.",
 			"The sweep's classify, remedy, rescue and mark steps on one PR under the team's policy: a rule that matches still wins. "+
 				"A PR handed over is labelled marge/rescued; the rescue is the caller's to run, and the caller records the outcome with mark, dispatched_by included. "+
 				"rescue_handoff carries the PR, its failing checks with their logs, the language, where the fix is written and the weekly count left; refused names why a PR was not handed over."),
@@ -208,7 +208,7 @@ func rescueTool() mcp.Tool {
 
 func markTool() mcp.Tool {
 	return mcp.NewTool("mark",
-		tooldesc.Describe("Record the outcome of an AI rescue attempt on a PR as an ai-rescue marker comment, which later sweeps report.",
+		tooldescmcpgo.Describe("Record the outcome of an AI rescue attempt on a PR as an ai-rescue marker comment, which later sweeps report.",
 			"The marker records the outcome, what the attempt cost and who started its run; every marker counts against the team's weekly rescue number. "+
 				"It pins the head SHA and a fingerprint of the diff: it goes stale when the PR content changes (new version, pushed fix), but survives a rebase that leaves the diff unchanged."),
 		mcp.WithString("pr_url",
@@ -352,7 +352,7 @@ func scopeArguments() mcp.ToolOption {
 // reads exactly these arguments; the serve tests keep the two in step.
 func sweepTool() mcp.Tool {
 	return mcp.NewTool("sweep",
-		tooldesc.Describe("Sweep a team's or query's bot PRs (Renovate, Align files, Herald, Dependabot): approve and merge eligible green ones.",
+		tooldescmcpgo.Describe("Sweep a team's or query's bot PRs (Renovate, Align files, Herald, Dependabot): approve and merge eligible green ones.",
 			"Commits changelog entries, labels each PR marge/<class>, comments evidence and applies the matching catalogue rule (may close a PR or rewrite required checks). "+
 				"Majors and unreadable updates wait for a person; a pending or unreported required check is a wait, never a bypass; a failing security check is never merged past. "+
 				"stale, cancelled, ci_no_verdict and obsolete are not action_required; rescue tooling takes its PRs from rescue_handoff, returned when actions names rescue."),

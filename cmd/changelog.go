@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/giantswarm/mcp-toolkit/tooldesc"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/google/go-github/v93/github"
 	"github.com/mark3labs/mcp-go/mcp"
 
@@ -19,7 +19,7 @@ import (
 // repository whose release notes are generated from its commits.
 func changelogTool() mcp.Tool {
 	return mcp.NewTool("changelog",
-		tooldesc.Describe("Add one changelog entry, in the team's own format, to bot PRs and commit it to each PR's own branch.",
+		tooldescmcpgo.Describe("Add one changelog entry, in the team's own format, to bot PRs and commit it to each PR's own branch.",
 			"The format is the changelog section of the team's bot-prs-sweep/team-<name>.yaml (file, heading, section and a line template over dependency, versions, PR, repository, bot and update type), else the company default. "+
 				"Nothing else is written: no approval, merge, label or comment. A PR already carrying the line is left as is. "+
 				"A PR on a fork branch, by an untrusted author, or in a repository without the file or with a cliff.toml (notes from commits) is refused with the reason."),
