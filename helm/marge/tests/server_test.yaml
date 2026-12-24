@@ -88,6 +88,18 @@ tests:
           path: spec.toolPrefix
           value: marge
 
+  - it: lets the gateway stream a call for as long as it runs
+    template: templates/httproute.yaml
+    set:
+      httpRoute.enabled: true
+      httpRoute.hostnames: [marge.example.com]
+      httpRoute.parentRefs: [{name: giantswarm-default}]
+    asserts:
+      - equal:
+          path: spec.rules[0].timeouts
+          value:
+            request: 0s
+
   - it: reaches Valkey and the collector in their namespaces
     template: templates/networkpolicy.yaml
     documentSelector:

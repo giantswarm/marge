@@ -144,6 +144,18 @@ muster:  # @schema hidden: true
       forwardToken: false
       grantScope: subject
 
+# -- The Gateway API route of the server. Its rule turns the gateway's request
+# timeout off: a sweep answers as a stream for as long as it runs, and Envoy
+# ends a response after 15 seconds by default.
+httpRoute:  # @schema hidden: true
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      timeouts:
+        request: 0s
+
 # -- The NetworkPolicies of the server and of each scheduled run. Ingress to
 # the server: muster and agentgateway of any namespace on the `http` port,
 # alloy-metrics on `metrics`; a scheduled run takes none. Egress: 443
