@@ -1,12 +1,8 @@
 {{- if .Values.server.enabled }}
-{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson }}
 marge is serving the MCP Streamable HTTP transport at
 
   http://{{ include "helm-mcp-lib.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ int (include "helm-mcp-lib.service.values" . | fromJson).port }}{{ (include "helm-mcp-lib.mcp.values" . | fromJson).path }}
-{{- if not $oauth.enabled }}
-
-DEPRECATED: oauth.enabled is off, so the bearer of each call is used as the person's GitHub token. Set oauth.enabled and github.oauth.client.
-{{- else if eq (include "helm-mcp-lib.oauth.storage" . | fromJson).type "memory" }}
+{{- if eq (include "helm-mcp-lib.oauth.storage" . | fromJson).type "memory" }}
 
 WARNING: the people's GitHub grants live in the pod's memory: a restart asks each person to connect GitHub again. Set oauth.storage.type to valkey.
 {{- end }}

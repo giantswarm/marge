@@ -8,31 +8,23 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/oauthtest"
 	"github.com/mark3labs/mcp-go/server"
-
-	gh "github.com/giantswarm/marge/internal/github"
 )
 
 // TestHTTPHandler_probesAndInitialize drives the streamable HTTP transport
 // the Helm chart runs: the probe paths answer 200, an MCP initialize on the
 // endpoint answers with this server's name, and anything else is a 404.
 func TestHTTPHandler_probesAndInitialize(t *testing.T) {
-	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served.probes.SetReady(true)
-	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
-	srv := httptest.NewServer(served.handler)
-	t.Cleanup(srv.Close)
+	endpoint, person := serveMCP(t)
+	base := strings.TrimSuffix(endpoint, mcpEndpoint)
 
 	for _, path := range []string{"/healthz", "/readyz"} {
-		resp, err := http.Get(srv.URL + path)
+		resp, err := http.Get(base + path)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
@@ -42,7 +34,7 @@ func TestHTTPHandler_probesAndInitialize(t *testing.T) {
 		}
 	}
 
-	resp, err := http.Get(srv.URL + "/somewhere-else")
+	resp, err := http.Get(base + "/somewhere-else")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +45,7 @@ func TestHTTPHandler_probesAndInitialize(t *testing.T) {
 
 	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`
 	newInitialize := func() *http.Request {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpEndpoint, bytes.NewBufferString(init))
+		req, _ := http.NewRequest(http.MethodPost, endpoint, bytes.NewBufferString(init))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
 		return req
@@ -74,7 +66,7 @@ func TestHTTPHandler_probesAndInitialize(t *testing.T) {
 	}
 
 	req := newInitialize()
-	req.Header.Set("Authorization", "Bearer gho_test")
+	req.Header.Set("Authorization", "Bearer "+person)
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST initialize: %v", err)
@@ -112,8 +104,9 @@ func TestServeHTTP_stopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	var log bytes.Buffer
+	oauth := newTestOAuthServer(t, oauthtest.New(t))
 	go func() {
-		done <- serveHTTP(ctx, nil, serveOptions{listen: addr, mcpPath: mcpEndpoint}, slog.New(slog.NewTextHandler(&log, nil)))
+		done <- serveHTTP(ctx, oauth, serveOptions{listen: addr, mcpPath: mcpEndpoint}, slog.New(slog.NewTextHandler(&log, nil)))
 	}()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -157,19 +150,12 @@ func TestServeRejectsUnknownTransport(t *testing.T) {
 // TestHTTPHandler_bodyIsBounded: a body beyond the bound is refused, and the
 // endpoint keeps answering.
 func TestHTTPHandler_bodyIsBounded(t *testing.T) {
-	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served.probes.SetReady(true)
-	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
-	srv := httptest.NewServer(served.handler)
-	t.Cleanup(srv.Close)
+	endpoint, person := serveMCP(t)
 	post := func(body string) int {
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpEndpoint, strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Authorization", "Bearer gho_test")
+		req.Header.Set("Authorization", "Bearer "+person)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)

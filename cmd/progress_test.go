@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -10,8 +9,8 @@ import (
 
 	"github.com/google/go-github/v93/github"
 	"github.com/mark3labs/mcp-go/client"
-	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/require"
 )
 
@@ -100,14 +99,10 @@ func TestReportProgress_reachesAStreamableHTTPCaller(t *testing.T) {
 	tools, _ := teamsServer(t,
 		map[string]string{"repositories/team-bumblebee.yaml": "- name: marge\n"},
 		map[string][]*github.PullRequest{"giantswarm/marge": {botPull("marge", 1, "")}})
-	served, err := newHTTPServer(mcpEndpoint, tools.newClient, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
-	srv := httptest.NewServer(served.handler)
+	srv := httptest.NewServer(server.NewStreamableHTTPServer(newMCPServer(tools.newClient), server.WithStateLess(true)))
 	t.Cleanup(srv.Close)
 
-	caller, err := client.NewStreamableHttpClient(srv.URL+mcpEndpoint,
-		transport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer gho_test"}))
+	caller, err := client.NewStreamableHttpClient(srv.URL + mcpEndpoint)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = caller.Close() })
 

@@ -6,17 +6,15 @@ permissions are settled. It serves two paths:
 
 - **Interactive.** The App's OAuth client. A person authorizes the App once,
   and marge acts with the user token that grant yields: the person's own
-  rights, bounded by the App's permissions. With `oauth.enabled` marge itself
-  is the client and keeps the grant. Without it, which is deprecated, muster
-  is the client and attaches the token to each call.
+  rights, bounded by the App's permissions. marge itself is the client and
+  keeps the grant.
 - **Unattended.** Installation tokens, minted on demand from the private key,
   back the scheduled sweep and the weekly rescue run. GitHub sees the App.
 
 **The unattended path runs.** `internal/github` authenticates as the App when
 the environment carries the App credential, and with a token otherwise. The
 scheduled sweep in the chart sets the credential, so it acts as the App; a
-person running the CLI sets none and keeps the token path. The interactive
-path runs through muster (roadmap#4357).
+person running the CLI sets none and keeps the token path.
 
 The target is that no personal access token is used anywhere.
 
@@ -214,7 +212,7 @@ the `Team Bumblebee` vault, in one item named `marge sweep GitHub App`.
 | Secret | Used by | Note |
 |---|---|---|
 | Private key (PEM) | the unattended path, to mint installation tokens | An App can hold several keys at once, which is what makes a rotation with no downtime possible |
-| OAuth client ID and client secret | the interactive path, to obtain each person's grant | The chart reads them from `github.oauth.client`. With `oauth.enabled` off, muster's MCPServer names them instead |
+| OAuth client ID and client secret | the interactive path, to obtain each person's grant | The chart reads them from `github.oauth.client` |
 | Webhook secret | nothing | Webhooks are off. Keep the value; do not publish it |
 
 The chart reads them from existing Secrets. `github.app.secretName` names the
@@ -267,14 +265,10 @@ address.
 
 ### The OAuth callback URLs
 
-The App holds one callback URL per place that signs people in with its client:
-
-| Client | Callback URL |
-|--------|--------------|
-| marge, with `oauth.enabled` | `<marge's OAuth issuer>/connect/github/callback` |
-| muster on gazelle, with `oauth.enabled` off | `https://muster.gazelle.awsprod.gigantic.io/oauth/proxy/callback` |
-
-Add marge's own URL before turning `oauth.enabled` on.
+The App holds one callback URL per served marge,
+`<marge's OAuth issuer>/connect/github/callback`. On gazelle that is
+`https://marge.gazelle.awsprod.gigantic.io/connect/github/callback`. Add it
+before the server is deployed.
 
 A permission change is an edit to the manifest **and** to this record, in the
 same pull request. Apply it on the App's settings page afterwards. Every
