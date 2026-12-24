@@ -9,7 +9,7 @@ require (
 	github.com/giantswarm/go-selfupdate v1.7.7
 	github.com/giantswarm/mcp-oauth v1.45.0-rc.1
 	github.com/giantswarm/mcp-toolkit v0.31.2
-	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1-0.20261224012055-fc91a63d4ed0
+	github.com/giantswarm/mcp-toolkit/telemetry v0.3.1
 	github.com/giantswarm/selfupdate-cosign v0.3.31
 	github.com/google/go-github/v93 v93.0.0
 	github.com/manifoldco/promptui v0.9.0
