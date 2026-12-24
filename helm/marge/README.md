@@ -59,7 +59,7 @@ An entry that sets `args` passes them to the binary as the whole command line, a
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.2 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.15.0-rc.1 |
 
 ## Values
 
