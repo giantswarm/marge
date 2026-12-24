@@ -115,13 +115,14 @@ schedules: []
   #   tokenAudience: "kagent"   # mounts a projected token at /var/run/secrets/kagent
 
 # -- OAuth 2.1 (mcp-oauth), in helm-mcp-lib's `oauth` layout. On, the MCP
-# endpoint takes tokens of the platform's identity provider only and marge
-# keeps each person's GitHub grant (`github.oauth.client`). Off, which is
-# deprecated, the bearer of a call is used as the person's GitHub token.
-# Deployments that accept a forwarded Dex ID token set
-# `resourceServer.requireResourceAccessTokens: false` and name the issuer and
-# accepted audiences in `resourceServer.trustedIssuers`. Dynamic client
-# registration stays on for MCP clients that still register this way.
+# endpoint takes only access tokens issued for marge, people sign in with the
+# platform's OpenID Provider and marge keeps each person's GitHub grant
+# (`github.oauth.client`). Off, which is deprecated, the bearer of a call is
+# used as the person's GitHub token. A deployment whose callers still forward
+# Dex ID tokens sets `resourceServer.requireResourceAccessTokens: false` and
+# names the issuer and accepted audiences in `resourceServer.trustedIssuers`.
+# Dynamic client registration stays on for MCP clients that still register
+# this way.
 oauth:  # @schema hidden: true
   enabled: false
   authorizationServer:

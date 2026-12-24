@@ -9,10 +9,10 @@ Runs `marge serve --transport streamable-http` with its MCP tools on `/mcp`, and
 
 ## Sign-in
 
-With `oauth.enabled`, the MCP endpoint takes tokens of the platform's identity provider, and marge keeps each person's grant of its GitHub App. This needs:
+With `oauth.enabled`, the MCP endpoint takes only access tokens that marge issued for itself, people sign in with the platform's OpenID Provider, and marge keeps each person's grant of its GitHub App. This needs:
 
 - `oauth.authorizationServer.issuer`, marge's public https URL, reachable by the person's browser (`httpRoute`)
-- `oauth.authorizationServer.openIDProvider`, marge's own client at the identity provider, with the redirect URI `<issuer>/oauth/callback`
+- `oauth.authorizationServer.openIDProvider`, marge's own client at the OpenID Provider, with the redirect URI `<issuer>/oauth/callback`
 - `github.oauth.client`, the OAuth client of the GitHub App, with the callback URL `<issuer>/connect/github/callback`
 - `oauth.storage.type: valkey`, so the grants survive a restart
 

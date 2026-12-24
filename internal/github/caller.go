@@ -87,10 +87,10 @@ type recordRejection struct {
 	rejection *TokenRejection
 }
 
-func (n recordRejection) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := n.base.RoundTrip(req)
+func (r recordRejection) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := r.base.RoundTrip(req)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && req.URL.Host == apiHost {
-		n.rejection.rejected.Store(true)
+		r.rejection.rejected.Store(true)
 	}
 	return resp, err
 }

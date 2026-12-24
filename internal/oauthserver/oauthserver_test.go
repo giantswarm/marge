@@ -1,10 +1,11 @@
-package resourceserver
+package oauthserver
 
 import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,10 @@ const (
 	testAudience = "muster"
 )
 
-func newServer(t *testing.T, idp *oauthtest.IdP) *Server {
+// newServer also takes the identity provider's ID tokens for testAudience, as a
+// deployment does while its callers still forward them. extra overrides the
+// environment.
+func newServer(t *testing.T, idp *oauthtest.IdP, extra map[string]string) *Server {
 	t.Helper()
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
@@ -45,6 +49,7 @@ func newServer(t *testing.T, idp *oauthtest.IdP) *Server {
 	env["OAUTH_TRUSTED_ISSUERS"] = idp.TrustedIssuers(t, []string{testAudience}, map[string]any{
 		"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 	})
+	maps.Copy(env, extra)
 	secret := filepath.Join(t.TempDir(), "client-secret")
 	require.NoError(t, os.WriteFile(secret, []byte("app-secret"), 0o600))
 
@@ -62,7 +67,7 @@ func newServer(t *testing.T, idp *oauthtest.IdP) *Server {
 
 func TestProtect(t *testing.T) {
 	idp := oauthtest.New(t)
-	s := newServer(t, idp)
+	s := newServer(t, idp, nil)
 	for name, tc := range map[string]struct {
 		bearer string
 		status int
@@ -91,9 +96,23 @@ func TestProtect(t *testing.T) {
 	}
 }
 
+// TestProtect_requireResourceAccessTokens: MCP servers accept only tokens issued
+// for them (MCP 2025-11-25, Authorization, Access Token Privilege Restriction).
+// This is what the chart configures.
+func TestProtect_requireResourceAccessTokens(t *testing.T) {
+	idp := oauthtest.New(t)
+	s := newServer(t, idp, map[string]string{"OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS": "true"})
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	request := httptest.NewRequest(http.MethodPost, testIssuer+"/mcp", nil)
+	request.Header.Set("Authorization", "Bearer "+idp.IDToken(t, []string{testAudience}, nil))
+	recorder := httptest.NewRecorder()
+	s.Protect(next).ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code, "an ID token for muster is not issued for marge")
+}
+
 func TestRoutes(t *testing.T) {
 	idp := oauthtest.New(t)
-	s := newServer(t, idp)
+	s := newServer(t, idp, nil)
 
 	recorder := httptest.NewRecorder()
 	s.Routes().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, testIssuer+"/.well-known/oauth-protected-resource/mcp", nil))

@@ -1,9 +1,11 @@
-// Package resourceserver makes the served MCP endpoint an OAuth 2.1 resource
-// server (mcp-oauth) and holds each person's grant of marge's GitHub App. A call
-// carries a token of the platform's identity provider, never a GitHub token.
-// The tools act on GitHub with the grant the server holds for the caller, and
-// a caller without one is asked for it with the server's connect URL.
-package resourceserver
+// Package oauthserver puts the served MCP endpoint behind OAuth 2.1 (mcp-oauth)
+// and holds each person's grant of marge's GitHub App. marge is the resource
+// server of the endpoint and the authorization server that issues its access
+// tokens, and signs people in with the platform's OpenID Provider. A GitHub
+// token is no access token of marge: the tools act on GitHub with the grant the
+// server holds for the caller, and a caller without one is asked for it with
+// the server's connect URL.
+package oauthserver
 
 import (
 	"context"
@@ -40,11 +42,12 @@ const (
 	legacySessionIdleTimeout = time.Hour
 )
 
-// delegatedCaller answers an agent acting for the person: the grant is the
-// person's own and does not pass to an agent.
-const delegatedCaller = "an agent acting for you does not receive your GitHub authorization: call the tool yourself"
+// delegatedCallerMessage answers a token that names an acting party (the act
+// claim, RFC 8693 section 4.1): the grant is the person's own and does not pass
+// to an agent.
+const delegatedCallerMessage = "an agent acting for you does not receive your GitHub authorization: call the tool yourself"
 
-// Config configures the resource server.
+// Config configures the server.
 type Config struct {
 	// Settings is mcp-oauth's configuration. Its authorization server must be
 	// on: the connect flow signs the person in there.
@@ -64,7 +67,7 @@ type userGrant interface {
 	TokenRejected(ctx context.Context, accessToken string) error
 }
 
-// Server is the OAuth resource server of the served MCP endpoint.
+// Server is the OAuth side of the served MCP endpoint.
 type Server struct {
 	runtime  *oauthconfig.Runtime
 	routes   *http.ServeMux
@@ -73,22 +76,22 @@ type Server struct {
 	grant    userGrant
 }
 
-// New builds the resource server, its connect flow and the grant store.
+// New builds the server, its connect flow and the grant store.
 func New(cfg Config) (_ *Server, err error) {
 	if cfg.Settings.Server == nil || cfg.Settings.Server.DisableAuthorizationServer {
-		return nil, errors.New("OAuth resource server: the GitHub connect flow needs the authorization server (OAUTH_ENABLE_AUTHORIZATION_SERVER)")
+		return nil, errors.New("OAuth server: the GitHub connect flow needs the authorization server (OAUTH_ENABLE_AUTHORIZATION_SERVER)")
 	}
 	if cfg.Sealer == nil {
-		return nil, errors.New("OAuth resource server: OAUTH_ENCRYPTION_KEY is required")
+		return nil, errors.New("OAuth server: OAUTH_ENCRYPTION_KEY is required")
 	}
 	cfg.GitHubApp.Name = registration
 	client, err := oauthconfig.NewGitHubAppClient(cfg.GitHubApp)
 	if err != nil {
-		return nil, fmt.Errorf("OAuth resource server: GitHub App client: %w", err)
+		return nil, fmt.Errorf("OAuth server: GitHub App client: %w", err)
 	}
 	elicitor, err := urlelicitationmcpgo.New(cfg.Sealer, urlelicitationmcpgo.WithLogger(cfg.Logger))
 	if err != nil {
-		return nil, fmt.Errorf("OAuth resource server: %w", err)
+		return nil, fmt.Errorf("OAuth server: %w", err)
 	}
 
 	settings := cfg.Settings
@@ -96,7 +99,7 @@ func New(cfg Config) (_ *Server, err error) {
 	settings.ProtectedPaths = append(settings.ProtectedPaths, cfg.MCPPath)
 	runtime, cleanup, err := oauthconfig.Setup(settings)
 	if err != nil {
-		return nil, fmt.Errorf("OAuth resource server: %w", err)
+		return nil, fmt.Errorf("OAuth server: %w", err)
 	}
 	defer func() {
 		if err != nil {
@@ -111,7 +114,7 @@ func New(cfg Config) (_ *Server, err error) {
 		Clients:      []oauthconfig.ThirdPartyClient{client},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("OAuth resource server: GitHub grants: %w", err)
+		return nil, fmt.Errorf("OAuth server: GitHub grants: %w", err)
 	}
 	return &Server{
 		runtime: runtime, routes: routes, cleanup: cleanup, elicitor: elicitor,
@@ -122,8 +125,8 @@ func New(cfg Config) (_ *Server, err error) {
 // Routes serves the OAuth metadata and endpoints and the connect flow.
 func (s *Server) Routes() http.Handler { return s.routes }
 
-// Protect admits a request only with a valid token of the identity provider,
-// and takes the credential off the request the tools see.
+// Protect admits a request only with an access token mcp-oauth accepts for this
+// server, and takes the credential off the request the tools see.
 func (s *Server) Protect(next http.Handler) http.Handler {
 	return s.runtime.Handler.ValidateToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
@@ -187,7 +190,7 @@ func grantError(err error) (*mcp.CallToolResult, error) {
 		return nil, err
 	}
 	if errors.Is(err, thirdparty.ErrDelegatedCaller) {
-		return mcp.NewToolResultError(delegatedCaller), nil
+		return mcp.NewToolResultError(delegatedCallerMessage), nil
 	}
 	return mcp.NewToolResultError(fmt.Sprintf("GitHub authorization is unavailable: %v", err)), nil
 }

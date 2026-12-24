@@ -43,6 +43,15 @@ tests:
                 - key: client-secret
                   path: client-secret
 
+  - it: accepts only access tokens issued for marge
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
+            value: "true"
+
   - it: takes GitHub tokens as bearers while OAuth is off
     template: templates/deployment.yaml
     set:

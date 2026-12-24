@@ -39,7 +39,7 @@ func oauthServer(t *testing.T, idp *oauthtest.IdP) string {
 		"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 	}))
 
-	oauth, err := newResourceServer(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
+	oauth, err := newOAuthServer(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.NotNil(t, oauth)
 	t.Cleanup(func() { _ = oauth.Shutdown(context.WithoutCancel(t.Context())) })
@@ -120,15 +120,15 @@ func TestServe_refusesAFileOfTheServer(t *testing.T) {
 	require.Contains(t, body, "pass the entries as repos")
 }
 
-func TestNewResourceServer_withoutOAuth(t *testing.T) {
+func TestNewOAuthServer_withoutOAuth(t *testing.T) {
 	t.Setenv("OAUTH_ISSUER", "")
 	log := slog.New(slog.DiscardHandler)
-	oauth, err := newResourceServer(serveOptions{}, log)
+	oauth, err := newOAuthServer(serveOptions{}, log)
 	require.NoError(t, err)
 	require.Nil(t, oauth)
-	_, err = newResourceServer(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
+	_, err = newOAuthServer(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
 	require.ErrorContains(t, err, "--enable-oauth")
 	t.Setenv("OAUTH_ISSUER", oauthIssuer)
-	_, err = newResourceServer(serveOptions{}, log)
+	_, err = newOAuthServer(serveOptions{}, log)
 	require.ErrorContains(t, err, "--enable-oauth")
 }

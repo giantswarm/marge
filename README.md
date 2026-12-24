@@ -45,7 +45,7 @@ make install
 
 The `marge` Helm chart in the [giantswarm catalog](https://github.com/giantswarm/giantswarm-catalog) runs `marge serve` over the MCP Streamable HTTP transport behind a `ClusterIP` Service, and one CronJob per scheduled sweep. The server acts on GitHub as the person calling it, with their own rights. The sweep App backs the scheduled runs only.
 
-With `oauth.enabled`, a person signs in to marge through the platform's identity provider, and marge keeps their grant of its GitHub App (`github.oauth.client`); see [Sign-in of the served endpoint](#sign-in-of-the-served-endpoint). `muster.mcpServer.enabled` registers the server with [muster](https://github.com/giantswarm/muster), which files the grant under the person, so every later session reuses it. With `oauth.enabled` off, which is deprecated, the platform registers the server itself, and muster attaches the person's GitHub token to each call. See [helm/marge/README.md](helm/marge/README.md) for every value.
+With `oauth.enabled`, marge issues its own access tokens, a person signs in to it with the platform's OpenID Provider, and marge keeps their grant of its GitHub App (`github.oauth.client`); see [Sign-in of the served endpoint](#sign-in-of-the-served-endpoint). `muster.mcpServer.enabled` registers the server with [muster](https://github.com/giantswarm/muster), which files the grant under the person, so every later session reuses it. With `oauth.enabled` off, which is deprecated, the platform registers the server itself, and muster attaches the person's GitHub token to each call. See [helm/marge/README.md](helm/marge/README.md) for every value.
 
 ## Setup
 
@@ -520,7 +520,7 @@ Starts an MCP server exposing six tools: `list`, `sweep`, `remedy`, `rescue`, `m
 | `--transport` | `stdio` | `stdio` (JSON-RPC over stdin/stdout, for an MCP client that starts marge itself) or `streamable-http` (the MCP Streamable HTTP transport, what the Helm chart runs) |
 | `--listen` | `:8080` (`MARGE_LISTEN`) | Listen address for `streamable-http`; `--http-addr` is its deprecated name |
 | `--mcp-path` | `/mcp` (`MARGE_MCP_PATH`) | Path of the MCP endpoint for `streamable-http` |
-| `--enable-oauth` | `false` (`MARGE_OAUTH_ENABLED`) | Require a token of the platform's identity provider; see [sign-in](#sign-in-of-the-served-endpoint) |
+| `--enable-oauth` | `false` (`MARGE_OAUTH_ENABLED`) | Require an OAuth 2.1 access token; see [sign-in](#sign-in-of-the-served-endpoint) |
 | `--github-oauth-client-id` | (`MARGE_GITHUB_OAUTH_CLIENT_ID`) | OAuth client ID of marge's GitHub App, for the [sign-in](#sign-in-of-the-served-endpoint) of `streamable-http` |
 | `--github-oauth-client-secret-file` | (`MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE`) | File holding that client's secret |
 
@@ -541,11 +541,12 @@ marge serve --transport streamable-http --listen :8080
 
 #### Sign-in of the served endpoint
 
-With `--enable-oauth`, a `streamable-http` server is an OAuth 2.1 resource server. A call carries a token of the platform's identity provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. An agent acting for a person is refused, because the grant is the person's own.
+With `--enable-oauth`, a `streamable-http` server is an OAuth 2.1 resource server and the authorization server that issues its access tokens. People sign in with the platform's OpenID Provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. A token that names an acting agent (the `act` claim, [RFC 8693 section 4.1](https://www.rfc-editor.org/rfc/rfc8693#section-4.1)) gets no GitHub access, because the grant is the person's own. A token without that claim counts as the person, also when an agent sends the call through muster: muster signs in to marge as the person, and its token names no agent.
 
 It needs:
 
-- mcp-oauth's [`OAUTH_*` variables](https://pkg.go.dev/github.com/giantswarm/mcp-oauth/oauthconfig), with the authorization server on, `OAUTH_ENCRYPTION_KEY` set and the identity provider in `OAUTH_TRUSTED_ISSUERS`. Grants survive a restart only with Valkey storage
+- mcp-oauth's [`OAUTH_*` variables](https://pkg.go.dev/github.com/giantswarm/mcp-oauth/oauthconfig), with `OAUTH_ISSUER`, `OAUTH_ENCRYPTION_KEY` and the OpenID Provider set. The authorization server stays on, and grants survive a restart only with Valkey storage
+- `OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS=true`, which the chart sets, so that only tokens issued for marge are accepted. MCP requires this. Turn it off only while a caller still forwards ID tokens, and list their issuer in `OAUTH_TRUSTED_ISSUERS`
 - the OAuth client of marge's GitHub App, with the callback URL `<OAUTH_ISSUER>/connect/github/callback`
 
 Without `--enable-oauth`, the bearer token of a call is used as the person's GitHub token. This is deprecated.
