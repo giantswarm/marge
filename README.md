@@ -43,9 +43,9 @@ make install
 
 ### On Kubernetes
 
-The `marge` Helm chart in the [giantswarm catalog](https://github.com/giantswarm/giantswarm-catalog) runs `marge serve` over the MCP Streamable HTTP transport behind a `ClusterIP` Service. The server pod holds no GitHub credential of its own: it acts with the bearer token each call carries. The chart does not register the server with [muster](https://github.com/giantswarm/muster). That is the platform's job, declared next to the muster's other servers: an `MCPServer` that points at the Service URL, `auth.type: oauth`, and the GitHub authorization server pinned with the client the muster's other GitHub-backed servers share. muster keeps one client and one grant per GitHub issuer, so a person signed in to one of them is signed in to marge, and marge acts with that person's own GitHub rights. The sweep App backs the scheduled runs only. See [helm/marge/README.md](helm/marge/README.md) for every value.
+The `marge` Helm chart in the [giantswarm catalog](https://github.com/giantswarm/giantswarm-catalog) runs `marge serve` over the MCP Streamable HTTP transport behind a `ClusterIP` Service, and one CronJob per scheduled sweep. The server acts on GitHub as the person calling it, with their own rights. The sweep App backs the scheduled runs only.
 
-A freshly registered server reports *Auth Required* until the person completes `core_auth_login` in muster, then *Connected*. With `grantScope: subject` the grant is filed under the person, so every later session reuses it without a second consent, until they sign out of this server.
+With `oauth.enabled`, a person signs in to marge through the platform's identity provider, and marge keeps their grant of its GitHub App (`github.oauth.client`); see [Sign-in of the served endpoint](#sign-in-of-the-served-endpoint). `muster.mcpServer.enabled` registers the server with [muster](https://github.com/giantswarm/muster), which files the grant under the person, so every later session reuses it. With `oauth.enabled` off, which is deprecated, the platform registers the server itself, and muster attaches the person's GitHub token to each call. See [helm/marge/README.md](helm/marge/README.md) for every value.
 
 ## Setup
 
@@ -518,9 +518,11 @@ Starts an MCP server exposing six tools: `list`, `sweep`, `remedy`, `rescue`, `m
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--transport` | `stdio` | `stdio` (JSON-RPC over stdin/stdout, for an MCP client that starts marge itself) or `streamable-http` (the MCP Streamable HTTP transport, what the Helm chart runs) |
-| `--http-addr` | `:8080` | Listen address for `streamable-http` |
-| `--github-oauth-client-id` | `MARGE_GITHUB_OAUTH_CLIENT_ID` | OAuth client ID of marge's GitHub App, for the [sign-in](#sign-in-of-the-served-endpoint) of `streamable-http` |
-| `--github-oauth-client-secret-file` | `MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE` | File holding that client's secret |
+| `--listen` | `:8080` (`MARGE_LISTEN`) | Listen address for `streamable-http`; `--http-addr` is its deprecated name |
+| `--mcp-path` | `/mcp` (`MARGE_MCP_PATH`) | Path of the MCP endpoint for `streamable-http` |
+| `--enable-oauth` | `false` (`MARGE_OAUTH_ENABLED`) | Require a token of the platform's identity provider; see [sign-in](#sign-in-of-the-served-endpoint) |
+| `--github-oauth-client-id` | (`MARGE_GITHUB_OAUTH_CLIENT_ID`) | OAuth client ID of marge's GitHub App, for the [sign-in](#sign-in-of-the-served-endpoint) of `streamable-http` |
+| `--github-oauth-client-secret-file` | (`MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE`) | File holding that client's secret |
 
 Over `streamable-http` the MCP endpoint is `/mcp`; `/healthz` and `/readyz` answer the Kubernetes probes. The server stops on `SIGTERM`/`SIGINT` after draining in-flight requests for up to ten seconds.
 
@@ -532,21 +534,25 @@ A server that finds its executable replaced on disk (`marge self-update` renames
 
 ```bash
 marge serve                                        # stdio, for a local MCP client
-marge serve --transport streamable-http --http-addr :8080
+marge serve --transport streamable-http --listen :8080
 ```
 
 `repos_file` names a file on the machine marge runs on, so a `streamable-http` server refuses it. Pass the entries as `repos`.
 
 #### Sign-in of the served endpoint
 
-With `OAUTH_ISSUER` set, a `streamable-http` server is an OAuth 2.1 resource server. A call carries a token of the platform's identity provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. An agent acting for a person is refused, because the grant is the person's own.
+With `--enable-oauth`, a `streamable-http` server is an OAuth 2.1 resource server. A call carries a token of the platform's identity provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. An agent acting for a person is refused, because the grant is the person's own.
 
 It needs:
 
 - mcp-oauth's [`OAUTH_*` variables](https://pkg.go.dev/github.com/giantswarm/mcp-oauth/oauthconfig), with the authorization server on, `OAUTH_ENCRYPTION_KEY` set and the identity provider in `OAUTH_TRUSTED_ISSUERS`. Grants survive a restart only with Valkey storage
 - the OAuth client of marge's GitHub App, with the callback URL `<OAUTH_ISSUER>/connect/github/callback`
 
-Without `OAUTH_ISSUER`, the bearer token of a call is used as the person's GitHub token. This is deprecated.
+Without `--enable-oauth`, the bearer token of a call is used as the person's GitHub token. This is deprecated.
+
+#### Telemetry
+
+A `streamable-http` server takes the standard `OTEL_*` variables. `OTEL_METRICS_EXPORTER=prometheus` serves `/metrics` on `OTEL_EXPORTER_PROMETHEUS_PORT`, with `mcp_server_operation_duration_seconds` per tool, and traces go to `OTEL_EXPORTER_OTLP_ENDPOINT` when it is set. Each tool call writes one audit record with the tool, its outcome and the caller's issuer and subject, never argument values or an email.
 
 ### Other commands
 

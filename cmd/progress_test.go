@@ -100,7 +100,7 @@ func TestReportProgress_reachesAStreamableHTTPCaller(t *testing.T) {
 	tools, _ := teamsServer(t,
 		map[string]string{"repositories/team-bumblebee.yaml": "- name: marge\n"},
 		map[string][]*github.PullRequest{"giantswarm/marge": {botPull("marge", 1, "")}})
-	served, err := newHTTPServer(tools.newClient, nil)
+	served, err := newHTTPServer(mcpEndpoint, tools.newClient, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
 	srv := httptest.NewServer(served.handler)

@@ -39,11 +39,11 @@ func signInServer(t *testing.T, idp *oauthtest.IdP) string {
 		"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 	}))
 
-	signIn, err := newSignIn("Iv1.app", secret, slog.New(slog.DiscardHandler))
+	signIn, err := newSignIn(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	require.NotNil(t, signIn)
 	t.Cleanup(func() { _ = signIn.Shutdown(context.WithoutCancel(t.Context())) })
-	served, err := newHTTPServer(gh.NewCallerClient, signIn)
+	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, signIn)
 	require.NoError(t, err)
 	t.Cleanup(func() { served.streamable.CloseSessions(context.WithoutCancel(t.Context())) })
 	srv := httptest.NewServer(served.handler)
@@ -109,7 +109,7 @@ func TestServeSignIn_asksForTheGitHubGrant(t *testing.T) {
 }
 
 func TestServe_refusesAFileOfTheServer(t *testing.T) {
-	served, err := newHTTPServer(gh.NewCallerClient, nil)
+	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { served.streamable.CloseSessions(context.WithoutCancel(t.Context())) })
 	srv := httptest.NewServer(served.handler)
@@ -120,12 +120,15 @@ func TestServe_refusesAFileOfTheServer(t *testing.T) {
 	require.Contains(t, body, "pass the entries as repos")
 }
 
-func TestNewSignIn_withoutAnIssuer(t *testing.T) {
+func TestNewSignIn_withoutOAuth(t *testing.T) {
 	t.Setenv("OAUTH_ISSUER", "")
 	log := slog.New(slog.DiscardHandler)
-	signIn, err := newSignIn("", "", log)
+	signIn, err := newSignIn(serveOptions{}, log)
 	require.NoError(t, err)
 	require.Nil(t, signIn)
-	_, err = newSignIn("Iv1.app", "", log)
-	require.ErrorContains(t, err, "OAUTH_ISSUER")
+	_, err = newSignIn(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
+	require.ErrorContains(t, err, "--enable-oauth")
+	t.Setenv("OAUTH_ISSUER", signInIssuer)
+	_, err = newSignIn(serveOptions{}, log)
+	require.ErrorContains(t, err, "--enable-oauth")
 }

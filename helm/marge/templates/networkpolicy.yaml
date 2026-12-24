@@ -1,35 +1,23 @@
-{{- if and .Values.networkPolicy.enabled .Values.mcp.enabled }}
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "marge.fullname" . }}
-  labels:
-    {{- include "marge.labels" . | nindent 4 }}
-spec:
-  podSelector:
-    matchLabels:
-      {{- include "marge.serverSelectorLabels" . | nindent 6 }}
-  policyTypes:
-    - Ingress
-    - Egress
-  ingress:
-    - from:
-        - namespaceSelector:
-            {{- toYaml .Values.networkPolicy.ingressNamespaceSelector | nindent 12 }}
-      ports:
-        - port: http
-          protocol: TCP
-  egress:
-    # DNS
-    - ports:
-        - port: 53
-          protocol: UDP
-        - port: 53
-          protocol: TCP
-    # GitHub and CircleCI APIs
-    - ports:
-        - port: 443
-          protocol: TCP
+{{- /*
+The NetworkPolicy is helm-mcp-lib's (helm-mcp-lib.networkPolicy). The chart
+appends to networkPolicy.egress the rules it derives from Dex's issuer, the
+OTLP endpoint and Valkey's address (marge.derivedEgress), each unless an equal rule is
+already listed.
+*/}}
+{{- if .Values.server.enabled }}
+{{- $values := deepCopy .Values }}
+{{- $policy := $values.networkPolicy | default dict }}
+{{- $egress := $policy.egress | default list }}
+{{- $listed := list }}
+{{- range $egress }}{{ $listed = append $listed (toJson .) }}{{ end }}
+{{- range include "marge.derivedEgress" . | fromJsonArray }}
+{{- if not (has (toJson .) $listed) }}
+{{- $egress = append $egress . }}
+{{- end }}
+{{- end }}
+{{- $_ := set $policy "egress" $egress }}
+{{- $_ = set $values "networkPolicy" $policy }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files) }}
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}
 {{- range $entry := (include "marge.schedules" $ | fromYamlArray) }}
@@ -39,13 +27,11 @@ kind: NetworkPolicy
 metadata:
   name: {{ include "marge.cronName" (dict "context" $ "component" $entry.name) }}
   labels:
-    {{- include "marge.labels" $ | nindent 4 }}
-    {{- include "marge.scheduleLabels" (dict "entry" $entry) | nindent 4 }}
+    {{- include "marge.scheduleLabels" (dict "context" $ "entry" $entry) | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      {{- include "marge.selectorLabels" $ | nindent 6 }}
-      app.kubernetes.io/component: {{ $entry.name }}
+      {{- include "marge.scheduleSelectorLabels" (dict "context" $ "entry" $entry) | nindent 6 }}
   policyTypes:
     - Ingress
     - Egress

@@ -1,0 +1,147 @@
+suite: MCP server
+release:
+  name: marge
+  namespace: marge
+values:
+  - values/oauth.yaml
+tests:
+  - it: keeps the selector of released Deployments
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: marge
+            app.kubernetes.io/instance: marge
+            app.kubernetes.io/component: mcp
+      - isSubset:
+          path: spec.template.metadata.labels
+          content:
+            app.kubernetes.io/component: mcp
+
+  - it: holds the people's grants of its GitHub App
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - serve
+            - --transport=streamable-http
+            - --listen=:8080
+            - --mcp-path=/mcp
+            - --enable-oauth=true
+            - --github-oauth-client-id=Iv1.app
+            - --github-oauth-client-secret-file=/etc/marge/github-oauth-client/client-secret
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: github-oauth-client
+            secret:
+              secretName: marge-oauth
+              defaultMode: 288
+              items:
+                - key: client-secret
+                  path: client-secret
+
+  - it: takes GitHub tokens as bearers while OAuth is off
+    template: templates/deployment.yaml
+    set:
+      oauth.enabled: false
+      github.oauth.client: {id: "", secretKeyRef: {name: ""}}
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --enable-oauth=true
+
+  - it: refuses OAuth without the App's client
+    template: templates/deployment.yaml
+    set:
+      github.oauth.client.id: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: github.oauth.client.id is required
+
+  - it: refuses the App's client without OAuth
+    template: templates/deployment.yaml
+    set:
+      oauth.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: needs oauth.enabled
+
+  - it: refuses a second replica
+    template: templates/deployment.yaml
+    set:
+      replicaCount: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: needs replicaCount 1
+
+  - it: registers with muster under the person's own grant
+    template: templates/mcpserver.yaml
+    asserts:
+      - equal:
+          path: spec.auth
+          value:
+            type: oauth
+            forwardToken: false
+            grantScope: subject
+      - equal:
+          path: spec.toolPrefix
+          value: marge
+
+  - it: reaches Valkey and the collector in their namespaces
+    template: templates/networkpolicy.yaml
+    documentSelector:
+      path: metadata.name
+      value: marge
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: agent-platform
+            ports:
+              - port: 6379
+                protocol: TCP
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: monitoring
+            ports:
+              - port: 4317
+                protocol: TCP
+      - notContains:
+          path: spec.ingress
+          content:
+            from:
+              - namespaceSelector: {}
+            ports:
+              - port: http
+                protocol: TCP
+
+  - it: renders only the scheduled runs without the server
+    set:
+      server.enabled: false
+      schedules:
+        - name: sweep
+          team: alpha
+          schedule: "0 6 * * *"
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: templates/deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/service.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/networkpolicy.yaml
+      - hasDocuments:
+          count: 1
+        template: templates/cronjob.yaml

@@ -20,3 +20,6 @@ tests/ats/*.xml
 
 # Local Claude Code worktrees
 .claude/worktrees/
+
+# helm dependency update (Chart.lock pins the version)
+/helm/marge/charts/

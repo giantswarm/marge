@@ -1,103 +1,19 @@
-{{- if .Values.mcp.enabled }}
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ include "marge.fullname" . }}
-  labels:
-    {{- include "marge.labels" . | nindent 4 }}
-spec:
-  replicas: {{ .Values.replicaCount }}
-  selector:
-    matchLabels:
-      {{- include "marge.serverSelectorLabels" . | nindent 6 }}
-  template:
-    metadata:
-      {{- with .Values.podAnnotations }}
-      annotations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      labels:
-        {{- include "marge.labels" . | nindent 8 }}
-        app.kubernetes.io/component: mcp
-        {{- with .Values.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-    spec:
-      {{- with .Values.imagePullSecrets }}
-      imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      serviceAccountName: {{ include "marge.serviceAccountName" . }}
-      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
-      securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      containers:
-        - name: {{ .Chart.Name }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args:
-            - serve
-            - --transport=streamable-http
-            - --http-addr=:8080
-          # The server acts as the person calling it, with the grant muster
-          # attaches as a bearer, so the pod holds no GitHub credential of
-          # its own. The CircleCI token is not an identity: it reads the
-          # builds a classification needs.
-          env:
-            {{- if or .Values.marge.circleci.existingSecret .Values.marge.circleci.token }}
-            - name: CIRCLECI_CLI_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  {{- if .Values.marge.circleci.existingSecret }}
-                  name: {{ .Values.marge.circleci.existingSecret }}
-                  key: {{ .Values.marge.circleci.existingSecretKey }}
-                  {{- else }}
-                  name: {{ include "marge.tokenSecretName" . }}
-                  key: circleci-token
-                  {{- end }}
-            {{- end }}
-          ports:
-            - name: http
-              containerPort: 8080
-              protocol: TCP
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-            initialDelaySeconds: 5
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
-            initialDelaySeconds: 2
-            periodSeconds: 10
-            timeoutSeconds: 5
-            failureThreshold: 3
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          volumeMounts:
-            # The root filesystem is read-only; keep a writable /tmp for
-            # scratch files (marge itself writes none today).
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: tmp
-          emptyDir: {}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+{{- /*
+The Deployment is helm-mcp-lib's (helm-mcp-lib.deployment). The chart adds
+marge's arguments, the GitHub App client's secret file and the CircleCI token,
+and keeps `app.kubernetes.io/component: mcp` in the selector: a Deployment's
+selector is immutable, and released charts carry that label in it.
+*/}}
+{{- if .Values.server.enabled }}
+{{- $client := include "marge.githubOAuthClient" . | fromJson }}
+{{- $volumeMounts := list }}
+{{- $volumes := list }}
+{{- if $client.id }}
+{{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/marge/github-oauth-client" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" $client.secretKeyRef.name "defaultMode" 0440 "items" (list (dict "key" $client.secretKeyRef.key "path" "client-secret")))) }}
+{{- end }}
+{{- $component := dict "app.kubernetes.io/component" "mcp" }}
+{{- $deployment := include "helm-mcp-lib.deployment" (dict "ctx" . "args" (include "marge.args" . | fromYamlArray) "env" (include "marge.circleciEnv" . | fromYamlArray) "podLabels" $component "volumeMounts" $volumeMounts "volumes" $volumes) | fromYaml }}
+{{- $_ := merge $deployment.spec.selector.matchLabels $component }}
+{{ toYaml $deployment }}
 {{- end }}

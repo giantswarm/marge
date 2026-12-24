@@ -1,0 +1,34 @@
+oauth:
+  enabled: true
+  storage:
+    type: valkey
+    valkey:
+      address: valkey.agent-platform.svc:6379
+      username: marge
+      password:
+        secretKeyRef:
+          name: marge-valkey
+  authorizationServer:
+    issuer: https://marge.example.com
+    openIDProvider:
+      type: dex
+      issuer: https://dex.example.com
+      client:
+        id: marge
+        secretKeyRef:
+          name: marge-dex
+github:
+  app:
+    secretName: marge-app
+  oauth:
+    client:
+      id: Iv1.app
+      secretKeyRef:
+        name: marge-oauth
+        key: client-secret
+muster:
+  mcpServer:
+    enabled: true
+observability:
+  otel:
+    endpoint: http://otel.monitoring.svc:4317

@@ -5,9 +5,8 @@ kind: ServiceAccount
 metadata:
   name: {{ include "marge.cronServiceAccountName" (dict "context" $ "component" $entry.name) }}
   labels:
-    {{- include "marge.labels" $ | nindent 4 }}
-    {{- include "marge.scheduleLabels" (dict "entry" $entry) | nindent 4 }}
-  {{- with $.Values.serviceAccount.annotations }}
+    {{- include "marge.scheduleLabels" (dict "context" $ "entry" $entry) | nindent 4 }}
+  {{- with (include "helm-mcp-lib.serviceAccount.values" $ | fromJson).annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
