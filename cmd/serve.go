@@ -376,7 +376,7 @@ func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.S
 		options = append(options, server.WithToolHandlerMiddleware(oauth.RequireGitHubGrant()))
 		transport = append(transport, oauth.SessionOptions()...)
 	} else {
-		transport = append(transport, server.WithHTTPContextFunc(gh.ContextWithBearer))
+		transport = append(transport, server.WithStateLess(true), server.WithHTTPContextFunc(gh.ContextWithBearer))
 	}
 	streamable := server.NewStreamableHTTPServer(newMCPServer(newClient, options...), transport...)
 
