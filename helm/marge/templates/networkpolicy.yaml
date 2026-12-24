@@ -1,5 +1,5 @@
 {{- if .Values.server.enabled }}
-{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "marge.derivedEgress" . | fromJsonArray)) }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "marge.networkPolicy.egress" . | fromJsonArray)) }}
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}
 {{- range $entry := (include "marge.schedules" $ | fromYamlArray) }}

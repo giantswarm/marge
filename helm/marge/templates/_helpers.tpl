@@ -255,7 +255,7 @@ Provider's issuer, and oauth.storage.valkey.address while Valkey is the
 storage; the OTLP collector of observability.otel.endpoint (default port 4317
 for grpc, 4318 for http/protobuf).
 */}}
-{{- define "marge.derivedEgress" -}}
+{{- define "marge.networkPolicy.egress" -}}
 {{- $rules := list -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
 {{- if $oauth.enabled -}}
