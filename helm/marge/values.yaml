@@ -10,7 +10,7 @@ github:
   app:
     # -- Existing Secret in the release namespace of the sweep GitHub App, with the keys `app-id`, `installation-id` and `private-key` (PEM). The scheduled sweeps act as this App and mint an installation token per repository; the MCP server never uses it.
     secretName: ""
-  # -- The OAuth client of marge's GitHub App. The MCP server keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory a restart asks again, in Valkey they survive it. Required with `oauth.enabled`, and needs `replicaCount` 1.
+  # -- The OAuth client of marge's GitHub App. The MCP server keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory a restart asks again, in Valkey they survive it. Required with `server.enabled`, and needs `replicaCount` 1.
   oauth:  # @schema $ref: charts/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
     client:
       id: ""
@@ -114,11 +114,10 @@ schedules: []
   #   args: []
   #   tokenAudience: "kagent"   # mounts a projected token at /var/run/secrets/kagent
 
-# -- OAuth 2.1 (mcp-oauth), in helm-mcp-lib's `oauth` layout. On, the MCP
-# endpoint takes only access tokens issued for marge, people sign in with the
-# platform's OpenID Provider and marge keeps each person's GitHub grant
-# (`github.oauth.client`). Off, which is deprecated, the bearer of a call is
-# used as the person's GitHub token. A deployment whose callers still forward
+# -- OAuth 2.1 (mcp-oauth), in helm-mcp-lib's `oauth` layout. Required with
+# `server.enabled`: the MCP endpoint takes only access tokens issued for marge,
+# people sign in with the platform's OpenID Provider and marge keeps each
+# person's GitHub grant (`github.oauth.client`). A deployment whose callers still forward
 # Dex ID tokens sets `resourceServer.requireResourceAccessTokens: false` and
 # names the issuer and accepted audiences in `resourceServer.trustedIssuers`.
 # Dynamic client registration stays on for MCP clients that still register
@@ -144,6 +143,18 @@ muster:  # @schema hidden: true
     auth:
       forwardToken: false
       grantScope: subject
+
+# -- The Gateway API route of the server. Its rule turns the gateway's request
+# timeout off: a sweep answers as a stream for as long as it runs, and Envoy
+# ends a response after 15 seconds by default.
+httpRoute:  # @schema hidden: true
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      timeouts:
+        request: 0s
 
 # -- The NetworkPolicies of the server and of each scheduled run. Ingress to
 # the server: muster and agentgateway of any namespace on the `http` port,

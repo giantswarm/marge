@@ -3,7 +3,7 @@ release:
   name: marge
   namespace: marge
 values:
-  - values/oauth.yaml
+  - ../ci/ci-values.yaml
 tests:
   - it: keeps the selector of released Deployments
     template: templates/deployment.yaml
@@ -29,7 +29,6 @@ tests:
             - --transport=streamable-http
             - --listen=:8080
             - --mcp-path=/mcp
-            - --enable-oauth=true
             - --github-oauth-client-id=Iv1.app
             - --github-oauth-client-secret-file=/etc/marge/github-oauth-client/client-secret
       - contains:
@@ -52,17 +51,7 @@ tests:
             name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS
             value: "true"
 
-  - it: takes GitHub tokens as bearers while OAuth is off
-    template: templates/deployment.yaml
-    set:
-      oauth.enabled: false
-      github.oauth.client: {id: "", secretKeyRef: {name: ""}}
-    asserts:
-      - notContains:
-          path: spec.template.spec.containers[0].args
-          content: --enable-oauth=true
-
-  - it: refuses OAuth without the App's client
+  - it: refuses a server without the App's client
     template: templates/deployment.yaml
     set:
       github.oauth.client.id: ""
@@ -70,7 +59,7 @@ tests:
       - failedTemplate:
           errorPattern: github.oauth.client.id is required
 
-  - it: refuses the App's client without OAuth
+  - it: refuses a server without OAuth
     template: templates/deployment.yaml
     set:
       oauth.enabled: false
@@ -98,6 +87,18 @@ tests:
       - equal:
           path: spec.toolPrefix
           value: marge
+
+  - it: lets the gateway stream a call for as long as it runs
+    template: templates/httproute.yaml
+    set:
+      httpRoute.enabled: true
+      httpRoute.hostnames: [marge.example.com]
+      httpRoute.parentRefs: [{name: giantswarm-default}]
+    asserts:
+      - equal:
+          path: spec.rules[0].timeouts
+          value:
+            request: 0s
 
   - it: reaches Valkey and the collector in their namespaces
     template: templates/networkpolicy.yaml

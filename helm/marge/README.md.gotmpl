@@ -9,14 +9,17 @@ Runs `marge serve --transport streamable-http` with its MCP tools on `/mcp`, and
 
 ## Sign-in
 
-With `oauth.enabled`, the MCP endpoint takes only access tokens that marge issued for itself, people sign in with the platform's OpenID Provider, and marge keeps each person's grant of its GitHub App. This needs:
+The MCP endpoint takes only access tokens that marge issued for itself, people sign in with the platform's OpenID Provider, and marge keeps each person's grant of its GitHub App. `server.enabled`, which is on by default, needs:
 
+- `oauth.enabled: true`
 - `oauth.authorizationServer.issuer`, marge's public https URL, reachable by the person's browser (`httpRoute`)
 - `oauth.authorizationServer.openIDProvider`, marge's own client at the OpenID Provider, with the redirect URI `<issuer>/oauth/callback`
 - `github.oauth.client`, the OAuth client of the GitHub App, with the callback URL `<issuer>/connect/github/callback`
 - `oauth.storage.type: valkey`, so the grants survive a restart
 
-`muster.mcpServer.enabled` registers the server with muster. With `oauth.enabled` off, which is deprecated, the bearer of a call is used as the person's GitHub token.
+An installation that runs the scheduled sweeps alone sets `server.enabled: false` and needs none of it.
+
+`muster.mcpServer.enabled` registers the server with muster. muster offers its own client only to servers in its own namespace. For a registration in another namespace, let muster register one: set `OAUTH_TRUSTED_REDIRECT_URIS` in `extraEnv` to `<muster's public URL>/oauth/ns/<namespace>/callback`, and register marge under its public URL.
 
 A CircleCI token (`circleci.tokenSecret`) is optional; it lets marge inspect private CircleCI projects and retry auto-cancelled builds.
 

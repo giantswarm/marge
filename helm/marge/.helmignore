@@ -16,4 +16,5 @@
 .vscode/
 # helm-docs input and chart tests
 README.md.gotmpl
+ci/
 tests/

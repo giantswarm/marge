@@ -41,8 +41,7 @@ func init() {
 	f.StringVar(&serveOpts.listen, "http-addr", envOr("MARGE_LISTEN", ":8080"), "Listen address for the streamable-http transport")
 	_ = f.MarkDeprecated("http-addr", "use --listen")
 	f.StringVar(&serveOpts.mcpPath, "mcp-path", envOr("MARGE_MCP_PATH", mcpEndpoint), "Path of the MCP endpoint for the streamable-http transport (MARGE_MCP_PATH)")
-	f.BoolVar(&serveOpts.enableOAuth, "enable-oauth", os.Getenv("MARGE_OAUTH_ENABLED") == "true", "Require an OAuth 2.1 access token on the MCP endpoint (mcp-oauth, configured by the OAUTH_* variables) (MARGE_OAUTH_ENABLED)")
-	f.StringVar(&serveOpts.githubOAuthClientID, "github-oauth-client-id", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of marge's GitHub App, whose grants the streamable-http server holds for each person; needs --enable-oauth (MARGE_GITHUB_OAUTH_CLIENT_ID)")
+	f.StringVar(&serveOpts.githubOAuthClientID, "github-oauth-client-id", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of marge's GitHub App, whose grants the streamable-http server holds for each person; required by streamable-http (MARGE_GITHUB_OAUTH_CLIENT_ID)")
 	f.StringVar(&serveOpts.githubOAuthClientSecretFile, "github-oauth-client-secret-file", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "File holding the GitHub App's OAuth client secret (MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
 	rootCmd.AddCommand(serveCmd)
 }
@@ -70,7 +69,6 @@ type serveOptions struct {
 	transport                   string
 	listen                      string
 	mcpPath                     string
-	enableOAuth                 bool
 	githubOAuthClientID         string
 	githubOAuthClientSecretFile string
 }
@@ -95,13 +93,11 @@ Transports:
                    at /healthz and /readyz; this is what the Helm chart runs
 
 Sign-in of the streamable-http transport:
-  With --enable-oauth, a call carries an access token issued for this server.
-  People sign in with the OpenID Provider that mcp-oauth's OAUTH_* variables
-  name. The server holds each person's grant of marge's GitHub App and asks for
-  a missing one with its connect URL. This needs --github-oauth-client-id,
-  --github-oauth-client-secret-file and OAUTH_ENCRYPTION_KEY.
-  Without --enable-oauth, the bearer token of a call is the person's GitHub
-  token. This is deprecated.`,
+  A call carries an access token issued for this server. People sign in with
+  the OpenID Provider that mcp-oauth's OAUTH_* variables name. The server holds
+  each person's grant of marge's GitHub App and asks for a missing one with its
+  connect URL. This needs --github-oauth-client-id,
+  --github-oauth-client-secret-file and OAUTH_ENCRYPTION_KEY.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// A server that finds its binary replaced cancels ctx and so stops
@@ -146,7 +142,7 @@ Sign-in of the streamable-http transport:
 // clientFactory returns the GitHub client one tool call acts with, and is
 // what separates the two transports. A stdio server was started by the
 // person using it, so it acts with that person's own credential; a served
-// one acts with the token its caller presented and with nothing else.
+// one acts with its caller's grant of the GitHub App and with nothing else.
 type clientFactory func(context.Context) (*github.Client, error)
 
 // toolset holds what every tool handler needs. Each tool is an adapter: it
@@ -306,16 +302,8 @@ func markTool() mcp.Tool {
 	)
 }
 
-// newOAuthServer builds the OAuth server from the OAUTH_* variables,
-// or returns nil without --enable-oauth.
+// newOAuthServer builds the OAuth server from the OAUTH_* variables.
 func newOAuthServer(o serveOptions, log *slog.Logger) (*oauthserver.Server, error) {
-	if !o.enableOAuth {
-		if o.githubOAuthClientID != "" || os.Getenv("OAUTH_ISSUER") != "" {
-			return nil, errors.New("--github-oauth-client-id and OAUTH_ISSUER need --enable-oauth: without it the server takes GitHub tokens as bearers")
-		}
-		log.Warn("deprecated: the bearer token of each call is used as the person's GitHub token; set --enable-oauth and --github-oauth-client-id")
-		return nil, nil
-	}
 	settings, err := oauthconfig.SettingsFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("OAuth settings: %w", err)
@@ -350,8 +338,8 @@ func refuseServerFiles(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	}
 }
 
-// httpServer is the served MCP endpoint with its probes and, with OAuth, the
-// routes of the OAuth server.
+// httpServer is the served MCP endpoint with its probes and the routes of the
+// OAuth server.
 type httpServer struct {
 	handler    http.Handler
 	streamable *server.StreamableHTTPServer
@@ -360,9 +348,8 @@ type httpServer struct {
 
 // newHTTPServer routes the MCP endpoint, the probe paths and the routes of
 // oauth. Everything else is a 404, so a misconfigured client gets a clear
-// answer instead of an MCP error. A nil oauth takes the bearer of a call as
-// the person's GitHub token.
-func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.Server, options ...server.ServerOption) (*httpServer, error) {
+// answer instead of an MCP error.
+func newHTTPServer(mcpPath string, oauth *oauthserver.Server, options ...server.ServerOption) (*httpServer, error) {
 	origins := httpx.OriginPolicyFromEnv()
 	transport := []server.StreamableHTTPOption{
 		server.WithEndpointPath(mcpPath),
@@ -371,20 +358,14 @@ func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.S
 	// The first middleware is the outermost: the audit record covers every
 	// answer, a refusal and a request for the GitHub grant included.
 	options = append([]server.ServerOption{toolPolicy()}, options...)
-	options = append(options, server.WithToolHandlerMiddleware(refuseServerFiles))
-	if oauth != nil {
-		options = append(options, server.WithToolHandlerMiddleware(oauth.RequireGitHubGrant()))
-		transport = append(transport, oauth.SessionOptions()...)
-	} else {
-		transport = append(transport, server.WithStateLess(true), server.WithHTTPContextFunc(gh.ContextWithBearer))
-	}
-	streamable := server.NewStreamableHTTPServer(newMCPServer(newClient, options...), transport...)
+	options = append(options,
+		server.WithToolHandlerMiddleware(refuseServerFiles),
+		server.WithToolHandlerMiddleware(oauth.RequireGitHubGrant()),
+	)
+	transport = append(transport, oauth.SessionOptions()...)
+	streamable := server.NewStreamableHTTPServer(newMCPServer(gh.NewCallerClient, options...), transport...)
 
-	guard := gh.RequireBearer
-	if oauth != nil {
-		guard = oauth.Protect
-	}
-	endpoint, err := httpx.ProtectOriginWith(guard(streamable), origins)
+	endpoint, err := httpx.ProtectOriginWith(oauth.Protect(streamable), origins)
 	if err != nil {
 		return nil, fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
 	}
@@ -393,9 +374,7 @@ func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.S
 	probes := health.New()
 	probes.Mount(mux)
 	mux.Handle(mcpPath, endpoint)
-	if oauth != nil {
-		mux.Handle("/", oauth.Routes())
-	}
+	mux.Handle("/", oauth.Routes())
 	return &httpServer{handler: mux, streamable: streamable, probes: probes}, nil
 }
 
@@ -404,14 +383,12 @@ func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.S
 // No write timeout is set on purpose: a sweep tool call streams for as long
 // as the sweep runs.
 func serveHTTP(ctx context.Context, oauth *oauthserver.Server, o serveOptions, log *slog.Logger, options ...server.ServerOption) (err error) {
-	if oauth != nil {
-		defer func() {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
-			defer cancel()
-			err = errors.Join(err, oauth.Shutdown(cleanupCtx))
-		}()
-	}
-	served, err := newHTTPServer(o.mcpPath, gh.NewCallerClient, oauth, options...)
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+		defer cancel()
+		err = errors.Join(err, oauth.Shutdown(cleanupCtx))
+	}()
+	served, err := newHTTPServer(o.mcpPath, oauth, options...)
 	if err != nil {
 		return err
 	}
@@ -428,7 +405,7 @@ func serveHTTP(ctx context.Context, oauth *oauthserver.Server, o serveOptions, l
 	// The readiness probe reaches this listener, so it answers only once the
 	// server listens.
 	served.probes.SetReady(true)
-	log.Info("serving MCP over streamable HTTP", "version", version, "listen", o.listen, "path", o.mcpPath, "oauth", oauth != nil)
+	log.Info("serving MCP over streamable HTTP", "version", version, "listen", o.listen, "path", o.mcpPath)
 	base := func() context.Context { return context.WithoutCancel(ctx) }
 	return httpx.RunWithShutdown(ctx, srv, shutdownGrace, base, func(drain context.Context) error {
 		log.Info("shutting down")

@@ -1,5 +1,23 @@
-# Values for the app-test-suite smoke test on the CI kind cluster. The chart
-# installs without a GitHub token: marge serve starts and answers its probes,
-# and only a tool call needs the token.
+# Values for the app-test-suite smoke test on the CI kind cluster: marge serve
+# starts with placeholder OAuth clients (tests/ats/cluster-prerequisites) and
+# answers its probes. Google is the OpenID Provider because marge needs none
+# running in the cluster for it.
+oauth:
+  enabled: true
+  authorizationServer:
+    issuer: https://marge.example.com
+    openIDProvider:
+      type: google
+      client:
+        id: marge
+        secretKeyRef:
+          name: marge-openid-client
+          key: client-secret
+github:
+  oauth:
+    client:
+      id: placeholder
+      secretKeyRef:
+        name: marge-github-oauth-client
 networkPolicy:
   enabled: false

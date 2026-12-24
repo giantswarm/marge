@@ -10,27 +10,23 @@ marge's arguments, as a YAML list.
 - --transport=streamable-http
 - --listen=:{{ int $service.port }}
 - --mcp-path={{ (include "helm-mcp-lib.mcp.values" . | fromJson).path }}
-{{- if (include "helm-mcp-lib.oauth.values" . | fromJson).enabled }}
-- --enable-oauth=true
-{{- end }}
-{{- with (include "marge.githubOAuthClient" . | fromJson).id }}
-- --github-oauth-client-id={{ . }}
+- --github-oauth-client-id={{ (include "marge.githubOAuthClient" . | fromJson).id }}
 - --github-oauth-client-secret-file=/etc/marge/github-oauth-client/client-secret
-{{- end }}
 {{- end -}}
 
 {{/*
-The OAuth client of marge's GitHub App, as JSON {id, secretKeyRef}; {} without
-oauth.enabled, where the bearer of a call is the person's GitHub token. Fails
-on a sign-in the chart cannot run: the client and oauth.enabled need each
-other, the connect flow signs the person in at marge's own authorization
-server, and an MCP session is kept in the pod.
+The OAuth client of marge's GitHub App, as JSON {id, secretKeyRef}. Fails on a
+sign-in the chart cannot run: the server needs oauth.enabled and the client, the
+connect flow signs the person in at marge's own authorization server, and an MCP
+session is kept in the pod.
 */}}
 {{- define "marge.githubOAuthClient" -}}
 {{- $client := .Values.github.oauth.client -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
-{{- if $oauth.enabled -}}
-{{- $id := required "github.oauth.client.id is required with oauth.enabled: marge acts on GitHub with each person's grant of its App" $client.id -}}
+{{- if not $oauth.enabled -}}
+{{- fail "server.enabled needs oauth.enabled: the MCP server accepts only access tokens issued for marge" -}}
+{{- end -}}
+{{- $id := required "github.oauth.client.id is required with server.enabled: marge acts on GitHub with each person's grant of its App" $client.id -}}
 {{- $name := required "github.oauth.client.secretKeyRef.name is required with github.oauth.client.id" $client.secretKeyRef.name -}}
 {{- $key := required "github.oauth.client.secretKeyRef.key is required with github.oauth.client.id" $client.secretKeyRef.key -}}
 {{- if not $oauth.authorizationServer.enabled -}}
@@ -40,12 +36,6 @@ server, and an MCP session is kept in the pod.
 {{- fail "github.oauth.client needs replicaCount 1: an MCP session is kept in the pod" -}}
 {{- end -}}
 {{- toJson (dict "id" $id "secretKeyRef" (dict "name" $name "key" $key)) -}}
-{{- else -}}
-{{- if or $client.id $client.secretKeyRef.name -}}
-{{- fail "github.oauth.client needs oauth.enabled: a grant is kept under the person's verified identity" -}}
-{{- end -}}
-{{- toJson dict -}}
-{{- end -}}
 {{- end -}}
 
 {{/*
