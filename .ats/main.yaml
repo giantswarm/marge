@@ -1,2 +1,4 @@
 app-tests-app-config-file: tests/test-values.yaml
 skip-steps: [functional, upgrade]
+# Applied before the install: ATS's bundled CRDs and the Secrets the test values name.
+cluster-crds: /etc/ats/crds,tests/ats/cluster-prerequisites
