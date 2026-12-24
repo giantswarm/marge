@@ -1,9 +1,9 @@
-// Package signin makes the served MCP endpoint an OAuth 2.1 resource server
-// (mcp-oauth) and holds each person's grant of marge's GitHub App. A call
+// Package resourceserver makes the served MCP endpoint an OAuth 2.1 resource
+// server (mcp-oauth) and holds each person's grant of marge's GitHub App. A call
 // carries a token of the platform's identity provider, never a GitHub token.
 // The tools act on GitHub with the grant the server holds for the caller, and
 // a caller without one is asked for it with the server's connect URL.
-package signin
+package resourceserver
 
 import (
 	"context"
@@ -40,11 +40,11 @@ const (
 	legacySessionIdleTimeout = time.Hour
 )
 
-// errDelegated refuses an agent acting for the person: the grant is the
+// delegatedCaller answers an agent acting for the person: the grant is the
 // person's own and does not pass to an agent.
-var errDelegated = errors.New("an agent acting for you does not receive your GitHub authorization: call the tool yourself")
+const delegatedCaller = "an agent acting for you does not receive your GitHub authorization: call the tool yourself"
 
-// Config configures the sign-in.
+// Config configures the resource server.
 type Config struct {
 	// Settings is mcp-oauth's configuration. Its authorization server must be
 	// on: the connect flow signs the person in there.
@@ -58,38 +58,37 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// grantStore is what a call needs of the stored grants.
-type grantStore interface {
-	Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error)
-	TokenRejected(ctx context.Context, key thirdparty.GrantKey, accessToken string) error
+// userGrant is the caller's grant of the GitHub App (oauthconfig.UserGrant).
+type userGrant interface {
+	Token(context.Context) (*oauth2.Token, error)
+	TokenRejected(ctx context.Context, accessToken string) error
 }
 
-// SignIn is the sign-in of the served MCP endpoint.
-type SignIn struct {
+// Server is the OAuth resource server of the served MCP endpoint.
+type Server struct {
 	runtime  *oauthconfig.Runtime
 	routes   *http.ServeMux
 	cleanup  func(context.Context) error
 	elicitor *urlelicitationmcpgo.Elicitor[*providers.UserInfo]
-	grantKey func(context.Context, string) (thirdparty.GrantKey, error)
-	grants   grantStore
+	grant    userGrant
 }
 
 // New builds the resource server, its connect flow and the grant store.
-func New(cfg Config) (_ *SignIn, err error) {
+func New(cfg Config) (_ *Server, err error) {
 	if cfg.Settings.Server == nil || cfg.Settings.Server.DisableAuthorizationServer {
-		return nil, errors.New("sign-in: the GitHub connect flow needs the authorization server (OAUTH_ENABLE_AUTHORIZATION_SERVER)")
+		return nil, errors.New("OAuth resource server: the GitHub connect flow needs the authorization server (OAUTH_ENABLE_AUTHORIZATION_SERVER)")
 	}
 	if cfg.Sealer == nil {
-		return nil, errors.New("sign-in: OAUTH_ENCRYPTION_KEY is required")
+		return nil, errors.New("OAuth resource server: OAUTH_ENCRYPTION_KEY is required")
 	}
 	cfg.GitHubApp.Name = registration
 	client, err := oauthconfig.NewGitHubAppClient(cfg.GitHubApp)
 	if err != nil {
-		return nil, fmt.Errorf("sign-in: GitHub App client: %w", err)
+		return nil, fmt.Errorf("OAuth resource server: GitHub App client: %w", err)
 	}
 	elicitor, err := urlelicitationmcpgo.New(cfg.Sealer, urlelicitationmcpgo.WithLogger(cfg.Logger))
 	if err != nil {
-		return nil, fmt.Errorf("sign-in: %w", err)
+		return nil, fmt.Errorf("OAuth resource server: %w", err)
 	}
 
 	settings := cfg.Settings
@@ -97,7 +96,7 @@ func New(cfg Config) (_ *SignIn, err error) {
 	settings.ProtectedPaths = append(settings.ProtectedPaths, cfg.MCPPath)
 	runtime, cleanup, err := oauthconfig.Setup(settings)
 	if err != nil {
-		return nil, fmt.Errorf("sign-in: %w", err)
+		return nil, fmt.Errorf("OAuth resource server: %w", err)
 	}
 	defer func() {
 		if err != nil {
@@ -112,20 +111,20 @@ func New(cfg Config) (_ *SignIn, err error) {
 		Clients:      []oauthconfig.ThirdPartyClient{client},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("sign-in: GitHub grants: %w", err)
+		return nil, fmt.Errorf("OAuth resource server: GitHub grants: %w", err)
 	}
-	return &SignIn{
+	return &Server{
 		runtime: runtime, routes: routes, cleanup: cleanup, elicitor: elicitor,
-		grantKey: runtime.UserGrantKey, grants: grants,
+		grant: runtime.UserGrant(grants, registration),
 	}, nil
 }
 
 // Routes serves the OAuth metadata and endpoints and the connect flow.
-func (s *SignIn) Routes() http.Handler { return s.routes }
+func (s *Server) Routes() http.Handler { return s.routes }
 
 // Protect admits a request only with a valid token of the identity provider,
 // and takes the credential off the request the tools see.
-func (s *SignIn) Protect(next http.Handler) http.Handler {
+func (s *Server) Protect(next http.Handler) http.Handler {
 	return s.runtime.Handler.ValidateToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.Clone(r.Context())
 		r.Header.Del("Authorization")
@@ -135,15 +134,15 @@ func (s *SignIn) Protect(next http.Handler) http.Handler {
 
 // SessionOptions keep an MCP 2025-11-25 session, which carries the client's
 // URL mode elicitation capability, bound to the caller that opened it.
-func (s *SignIn) SessionOptions() []server.StreamableHTTPOption {
+func (s *Server) SessionOptions() []server.StreamableHTTPOption {
 	return urlelicitationmcpgo.CallerBoundLegacySessionOptions(handler.AuthorizationContextID, legacySessionIdleTimeout)
 }
 
-// WithCallerGrant runs a tool with the caller's GitHub token on its context
+// RequireGitHubGrant runs a tool with the caller's GitHub token on its context
 // (gh.NewCallerClient). A caller without a grant, or whose grant GitHub
 // refused, is asked for one by URL mode elicitation; a client without that
 // mode gets a tool error that leaves the URL out.
-func (s *SignIn) WithCallerGrant() server.ToolHandlerMiddleware {
+func (s *Server) RequireGitHubGrant() server.ToolHandlerMiddleware {
 	ask := urlelicitationmcpgo.URLElicitationRequiredMiddleware(s.elicitor, connectInputKey, handler.UserInfoFromContext,
 		func(err error) (message, url string, ok bool) {
 			required, ok := errors.AsType[*thirdparty.AuthorizationRequiredError](err)
@@ -159,26 +158,19 @@ func (s *SignIn) WithCallerGrant() server.ToolHandlerMiddleware {
 
 // withGrant fails with *thirdparty.AuthorizationRequiredError when the caller
 // has to authorize the App first.
-func (s *SignIn) withGrant(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+func (s *Server) withGrant(next server.ToolHandlerFunc) server.ToolHandlerFunc {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		key, err := s.grantKey(ctx, registration)
-		if errors.Is(err, thirdparty.ErrDelegatedCaller) {
-			err = errDelegated
-		}
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		token, err := s.grants.Token(ctx, key)
+		token, err := s.grant.Token(ctx)
 		if err != nil {
 			return grantError(err)
 		}
 
-		callCtx, refusal := gh.ContextWithTokenRefusal(gh.ContextWithCallerToken(ctx, token.AccessToken))
+		callCtx, rejection := gh.ContextWithTokenRejection(gh.ContextWithCallerToken(ctx, token.AccessToken))
 		result, err := next(callCtx, request)
-		if !refusal.Refused() {
+		if !rejection.Rejected() {
 			return result, err
 		}
-		rejected := s.grants.TokenRejected(ctx, key, token.AccessToken)
+		rejected := s.grant.TokenRejected(ctx, token.AccessToken)
 		// A run that got through before GitHub refused the token reports what
 		// it wrote; the next call asks for the grant.
 		if err == nil && result != nil && !result.IsError {
@@ -194,8 +186,11 @@ func grantError(err error) (*mcp.CallToolResult, error) {
 	if _, ok := errors.AsType[*thirdparty.AuthorizationRequiredError](err); ok {
 		return nil, err
 	}
+	if errors.Is(err, thirdparty.ErrDelegatedCaller) {
+		return mcp.NewToolResultError(delegatedCaller), nil
+	}
 	return mcp.NewToolResultError(fmt.Sprintf("GitHub authorization is unavailable: %v", err)), nil
 }
 
 // Shutdown releases the grant and token storage.
-func (s *SignIn) Shutdown(ctx context.Context) error { return s.cleanup(ctx) }
+func (s *Server) Shutdown(ctx context.Context) error { return s.cleanup(ctx) }

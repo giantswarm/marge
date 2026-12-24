@@ -26,10 +26,10 @@ func TestNoteRefusal(t *testing.T) {
 		"a request that succeeds": {"https://api.github.com/user", http.StatusOK, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, refusal := ContextWithTokenRefusal(t.Context())
-			_, err := noteRefusal{base: answer(tc.status), refusal: refusal}.RoundTrip(httptest.NewRequest(http.MethodGet, tc.url, nil))
+			_, rejection := ContextWithTokenRejection(t.Context())
+			_, err := recordRejection{base: answer(tc.status), rejection: rejection}.RoundTrip(httptest.NewRequest(http.MethodGet, tc.url, nil))
 			require.NoError(t, err)
-			require.Equal(t, tc.refused, refusal.Refused())
+			require.Equal(t, tc.refused, rejection.Rejected())
 		})
 	}
 }

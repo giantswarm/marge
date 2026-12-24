@@ -1,4 +1,4 @@
-package signin
+package resourceserver
 
 import (
 	"context"
@@ -30,7 +30,7 @@ const (
 	testAudience = "muster"
 )
 
-func newSignIn(t *testing.T, idp *oauthtest.IdP) *SignIn {
+func newServer(t *testing.T, idp *oauthtest.IdP) *Server {
 	t.Helper()
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
@@ -62,7 +62,7 @@ func newSignIn(t *testing.T, idp *oauthtest.IdP) *SignIn {
 
 func TestProtect(t *testing.T) {
 	idp := oauthtest.New(t)
-	s := newSignIn(t, idp)
+	s := newServer(t, idp)
 	for name, tc := range map[string]struct {
 		bearer string
 		status int
@@ -93,7 +93,7 @@ func TestProtect(t *testing.T) {
 
 func TestRoutes(t *testing.T) {
 	idp := oauthtest.New(t)
-	s := newSignIn(t, idp)
+	s := newServer(t, idp)
 
 	recorder := httptest.NewRecorder()
 	s.Routes().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, testIssuer+"/.well-known/oauth-protected-resource/mcp", nil))
@@ -124,27 +124,25 @@ func TestNew_refusesAnIncompleteConfiguration(t *testing.T) {
 	require.ErrorContains(t, err, "OAUTH_ENABLE_AUTHORIZATION_SERVER")
 }
 
-type fakeGrants struct {
+type fakeGrant struct {
 	token    string
+	tokenErr error
 	rejected []string
 }
 
-func (f *fakeGrants) Token(context.Context, thirdparty.GrantKey) (*oauth2.Token, error) {
+func (f *fakeGrant) Token(context.Context) (*oauth2.Token, error) {
+	if f.tokenErr != nil {
+		return nil, f.tokenErr
+	}
 	if f.token == "" {
 		return nil, &thirdparty.AuthorizationRequiredError{ConnectURL: "https://marge.test/connect/github"}
 	}
 	return &oauth2.Token{AccessToken: f.token}, nil
 }
 
-func (f *fakeGrants) TokenRejected(_ context.Context, _ thirdparty.GrantKey, accessToken string) error {
+func (f *fakeGrant) TokenRejected(_ context.Context, accessToken string) error {
 	f.rejected = append(f.rejected, accessToken)
 	return &thirdparty.AuthorizationRequiredError{ConnectURL: "https://marge.test/connect/github"}
-}
-
-func withGrants(grants grantStore, keyErr error) *SignIn {
-	return &SignIn{grants: grants, grantKey: func(context.Context, string) (thirdparty.GrantKey, error) {
-		return thirdparty.GrantKey{}, keyErr
-	}}
 }
 
 func toolMustNotRun(t *testing.T) func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -156,13 +154,13 @@ func toolMustNotRun(t *testing.T) func(context.Context, mcp.CallToolRequest) (*m
 }
 
 func TestWithGrant_runsTheToolAsTheCaller(t *testing.T) {
-	grants := &fakeGrants{token: "ghu_person"}
-	result, err := withGrants(grants, nil).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	grant := &fakeGrant{token: "ghu_person"}
+	result, err := (&Server{grant: grant}).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText(gh.CallerToken(ctx)), nil
 	})(t.Context(), mcp.CallToolRequest{})
 	require.NoError(t, err)
 	require.Equal(t, "ghu_person", result.Content[0].(mcp.TextContent).Text)
-	require.Empty(t, grants.rejected)
+	require.Empty(t, grant.rejected)
 }
 
 // refusingGitHub makes GitHub's API answer every request with 401.
@@ -193,35 +191,35 @@ func TestWithGrant_dropsAGrantGitHubRefuses(t *testing.T) {
 	}
 
 	t.Run("a failed call asks for the grant", func(t *testing.T) {
-		grants := &fakeGrants{token: "ghu_revoked"}
-		_, err := withGrants(grants, nil).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		grant := &fakeGrant{token: "ghu_revoked"}
+		_, err := (&Server{grant: grant}).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultError(readUser(ctx).Error()), nil
 		})(t.Context(), mcp.CallToolRequest{})
 		var required *thirdparty.AuthorizationRequiredError
 		require.ErrorAs(t, err, &required)
-		require.Equal(t, []string{"ghu_revoked"}, grants.rejected)
+		require.Equal(t, []string{"ghu_revoked"}, grant.rejected)
 	})
 	t.Run("a run that finished keeps its report", func(t *testing.T) {
-		grants := &fakeGrants{token: "ghu_revoked"}
-		result, err := withGrants(grants, nil).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		grant := &fakeGrant{token: "ghu_revoked"}
+		result, err := (&Server{grant: grant}).withGrant(func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			require.Error(t, readUser(ctx))
 			return mcp.NewToolResultText("report"), nil
 		})(t.Context(), mcp.CallToolRequest{})
 		require.NoError(t, err)
 		require.False(t, result.IsError)
-		require.Equal(t, []string{"ghu_revoked"}, grants.rejected)
+		require.Equal(t, []string{"ghu_revoked"}, grant.rejected)
 	})
 }
 
 func TestWithGrant_asksForAMissingGrant(t *testing.T) {
-	_, err := withGrants(&fakeGrants{}, nil).withGrant(toolMustNotRun(t))(t.Context(), mcp.CallToolRequest{})
+	_, err := (&Server{grant: &fakeGrant{}}).withGrant(toolMustNotRun(t))(t.Context(), mcp.CallToolRequest{})
 	var required *thirdparty.AuthorizationRequiredError
 	require.ErrorAs(t, err, &required)
 }
 
 func TestWithGrant_refusesACallerWithoutAnIdentityOfTheirOwn(t *testing.T) {
-	for _, keyErr := range []error{thirdparty.ErrDelegatedCaller, thirdparty.ErrUnverifiedCaller} {
-		result, err := withGrants(&fakeGrants{token: "ghu_person"}, keyErr).withGrant(toolMustNotRun(t))(t.Context(), mcp.CallToolRequest{})
+	for _, tokenErr := range []error{thirdparty.ErrDelegatedCaller, thirdparty.ErrUnverifiedCaller} {
+		result, err := (&Server{grant: &fakeGrant{tokenErr: tokenErr}}).withGrant(toolMustNotRun(t))(t.Context(), mcp.CallToolRequest{})
 		require.NoError(t, err)
 		require.True(t, result.IsError)
 	}

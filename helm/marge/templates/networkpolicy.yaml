@@ -1,23 +1,5 @@
-{{- /*
-The NetworkPolicy is helm-mcp-lib's (helm-mcp-lib.networkPolicy). The chart
-appends to networkPolicy.egress the rules it derives from Dex's issuer, the
-OTLP endpoint and Valkey's address (marge.derivedEgress), each unless an equal rule is
-already listed.
-*/}}
 {{- if .Values.server.enabled }}
-{{- $values := deepCopy .Values }}
-{{- $policy := $values.networkPolicy | default dict }}
-{{- $egress := $policy.egress | default list }}
-{{- $listed := list }}
-{{- range $egress }}{{ $listed = append $listed (toJson .) }}{{ end }}
-{{- range include "marge.derivedEgress" . | fromJsonArray }}
-{{- if not (has (toJson .) $listed) }}
-{{- $egress = append $egress . }}
-{{- end }}
-{{- end }}
-{{- $_ := set $policy "egress" $egress }}
-{{- $_ = set $values "networkPolicy" $policy }}
-{{ include "helm-mcp-lib.networkPolicy" (dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files) }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "egress" (include "marge.derivedEgress" . | fromJsonArray)) }}
 {{- end }}
 {{- if .Values.networkPolicy.enabled }}
 {{- range $entry := (include "marge.schedules" $ | fromYamlArray) }}

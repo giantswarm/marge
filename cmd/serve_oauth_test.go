@@ -20,11 +20,11 @@ import (
 	gh "github.com/giantswarm/marge/internal/github"
 )
 
-const signInIssuer = "https://marge.test"
+const oauthIssuer = "https://marge.test"
 
-// signInServer serves marge with its sign-in configured from the environment
+// oauthServer serves marge with OAuth configured from the environment
 // and returns the URL of its MCP endpoint.
-func signInServer(t *testing.T, idp *oauthtest.IdP) string {
+func oauthServer(t *testing.T, idp *oauthtest.IdP) string {
 	t.Helper()
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
@@ -33,17 +33,17 @@ func signInServer(t *testing.T, idp *oauthtest.IdP) string {
 	for name, value := range idp.Env() {
 		t.Setenv(name, value)
 	}
-	t.Setenv("OAUTH_ISSUER", signInIssuer)
+	t.Setenv("OAUTH_ISSUER", oauthIssuer)
 	t.Setenv("OAUTH_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(key))
 	t.Setenv("OAUTH_TRUSTED_ISSUERS", idp.TrustedIssuers(t, []string{"muster"}, map[string]any{
 		"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 	}))
 
-	signIn, err := newSignIn(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
+	oauth, err := newResourceServer(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	require.NotNil(t, signIn)
-	t.Cleanup(func() { _ = signIn.Shutdown(context.WithoutCancel(t.Context())) })
-	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, signIn)
+	require.NotNil(t, oauth)
+	t.Cleanup(func() { _ = oauth.Shutdown(context.WithoutCancel(t.Context())) })
+	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, oauth)
 	require.NoError(t, err)
 	t.Cleanup(func() { served.streamable.CloseSessions(context.WithoutCancel(t.Context())) })
 	srv := httptest.NewServer(served.handler)
@@ -70,9 +70,9 @@ func postMCP(t *testing.T, url, bearer, session, body string) (*http.Response, s
 	return response, string(raw)
 }
 
-func TestServeSignIn_asksForTheGitHubGrant(t *testing.T) {
+func TestServeOAuth_asksForTheGitHubGrant(t *testing.T) {
 	idp := oauthtest.New(t)
-	url := signInServer(t, idp)
+	url := oauthServer(t, idp)
 	person := idp.IDToken(t, []string{"muster"}, nil)
 
 	refused, _ := postMCP(t, url, "ghu_token", "", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
@@ -103,7 +103,7 @@ func TestServeSignIn_asksForTheGitHubGrant(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(body[strings.Index(body, "{"):], "data: ")), &reply), body)
 			require.Equal(t, -32042, reply.Error.Code, body)
-			require.Contains(t, string(reply.Error.Data), signInIssuer+"/connect/github?link=")
+			require.Contains(t, string(reply.Error.Data), oauthIssuer+"/connect/github?link=")
 		})
 	}
 }
@@ -120,15 +120,15 @@ func TestServe_refusesAFileOfTheServer(t *testing.T) {
 	require.Contains(t, body, "pass the entries as repos")
 }
 
-func TestNewSignIn_withoutOAuth(t *testing.T) {
+func TestNewResourceServer_withoutOAuth(t *testing.T) {
 	t.Setenv("OAUTH_ISSUER", "")
 	log := slog.New(slog.DiscardHandler)
-	signIn, err := newSignIn(serveOptions{}, log)
+	oauth, err := newResourceServer(serveOptions{}, log)
 	require.NoError(t, err)
-	require.Nil(t, signIn)
-	_, err = newSignIn(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
+	require.Nil(t, oauth)
+	_, err = newResourceServer(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
 	require.ErrorContains(t, err, "--enable-oauth")
-	t.Setenv("OAUTH_ISSUER", signInIssuer)
-	_, err = newSignIn(serveOptions{}, log)
+	t.Setenv("OAUTH_ISSUER", oauthIssuer)
+	_, err = newResourceServer(serveOptions{}, log)
 	require.ErrorContains(t, err, "--enable-oauth")
 }

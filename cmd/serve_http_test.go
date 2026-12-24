@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/server"
+
 	gh "github.com/giantswarm/marge/internal/github"
 )
 
@@ -176,9 +178,9 @@ func TestHTTPHandler_bodyIsBounded(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxMCPBodyBytes) + `"}}`
-	if got := post(big); got < 400 {
-		t.Fatalf("oversized body = %d, want an error", got)
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", server.DefaultMaxRequestBodyBytes) + `"}}`
+	if got := post(big); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body = %d, want 413", got)
 	}
 	if got := post(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`); got != http.StatusOK {
 		t.Fatalf("initialize = %d, want 200", got)

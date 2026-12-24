@@ -249,58 +249,28 @@ failed run groups by team without reading the entry's name. Takes a dict of
 {{- end }}
 
 {{/*
-A URL's host as egress, as JSON {namespace, port}: the namespace of an
-in-cluster Service host (<svc>.<ns>.svc[.cluster.local]), empty for any other
-host; the URL's port, else defaultPort. Call with dict url and defaultPort.
-*/}}
-{{- define "marge.urlEgress" -}}
-{{- $url := urlParse .url -}}
-{{- $hostPort := splitList ":" $url.host -}}
-{{- $port := ternary (last $hostPort) (toString .defaultPort) (gt (len $hostPort) 1) -}}
-{{- $labels := splitList "." (first $hostPort) -}}
-{{- $namespace := "" -}}
-{{- if and (ge (len $labels) 3) (eq (index $labels 2) "svc") -}}
-{{- $namespace = index $labels 1 -}}
-{{- end -}}
-{{- toJson (dict "namespace" $namespace "port" (int $port)) -}}
-{{- end -}}
-
-{{/*
-The egress rules the chart derives from its endpoints, as a JSON list of
-NetworkPolicyEgressRules: Dex's port from the OpenID Provider's issuer (else
-443 for https, 80 for http) with oauth.enabled, and the OTLP collector's port
-from observability.otel.endpoint (else 4317 for grpc, 4318 for http/protobuf).
-Valkey's port comes from oauth.storage.valkey.address (else 6379) while it is
-the storage. Each goes to the Service's namespace for an in-cluster host, to
-every address otherwise.
+The egress rules the chart derives from the endpoints marge calls, as a JSON
+list of helm-mcp-lib.networkPolicy.egressRule: with oauth.enabled the OpenID
+Provider's issuer, and oauth.storage.valkey.address while Valkey is the
+storage; the OTLP collector of observability.otel.endpoint (default port 4317
+for grpc, 4318 for http/protobuf).
 */}}
 {{- define "marge.derivedEgress" -}}
-{{- $targets := list -}}
+{{- $rules := list -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
 {{- if $oauth.enabled -}}
 {{- $identity := dig "identity" dict (.Values.global | default dict) -}}
 {{- with $oauth.authorizationServer.openIDProvider.issuer | default (dig "issuerUrl" "" $identity) -}}
-{{- $targets = append $targets (include "marge.urlEgress" (dict "url" . "defaultPort" (ternary 80 443 (hasPrefix "http://" .))) | fromJson) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" .) | fromJson) -}}
 {{- end -}}
-{{- end -}}
-{{- if $oauth.enabled -}}
 {{- $storage := include "helm-mcp-lib.oauth.storage" . | fromJson -}}
 {{- if eq $storage.type "valkey" -}}
-{{- $targets = append $targets (include "marge.urlEgress" (dict "url" (printf "valkey://%s" $storage.valkey.address) "defaultPort" 6379) | fromJson) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" $storage.valkey.address "defaultPort" 6379) | fromJson) -}}
 {{- end -}}
 {{- end -}}
-{{- $otel := dig "otel" dict (.Values.observability | default dict) -}}
+{{- $otel := include "helm-mcp-lib.otel.values" . | fromJson -}}
 {{- with $otel.endpoint -}}
-{{- $url := ternary . (printf "grpc://%s" .) (contains "://" .) -}}
-{{- $targets = append $targets (include "marge.urlEgress" (dict "url" $url "defaultPort" (ternary 4318 4317 (hasPrefix "http/" ($otel.protocol | default "grpc")))) | fromJson) -}}
-{{- end -}}
-{{- $rules := list -}}
-{{- range $targets -}}
-{{- $peer := dict "ipBlock" (dict "cidr" "0.0.0.0/0") -}}
-{{- if .namespace -}}
-{{- $peer = dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .namespace)) -}}
-{{- end -}}
-{{- $rules = append $rules (dict "to" (list $peer) "ports" (list (dict "port" (int .port) "protocol" "TCP"))) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" . "defaultPort" (ternary 4318 4317 (hasPrefix "http/" $otel.protocol))) | fromJson) -}}
 {{- end -}}
 {{- toJson $rules -}}
 {{- end -}}

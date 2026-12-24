@@ -55,42 +55,42 @@ func NewCallerClient(ctx context.Context) (*github.Client, error) {
 		return nil, ErrNoCallerToken
 	}
 	transport := SharedTransport()
-	if refusal, ok := ctx.Value(refusalKey{}).(*TokenRefusal); ok {
-		transport = noteRefusal{base: transport, refusal: refusal}
+	if rejection, ok := ctx.Value(rejectionKey{}).(*TokenRejection); ok {
+		transport = recordRejection{base: transport, rejection: rejection}
 	}
 	return github.NewClient(github.WithTransport(transport), github.WithAuthToken(token))
 }
 
-type refusalKey struct{}
+type rejectionKey struct{}
 
-// TokenRefusal records whether GitHub refused the caller's token during a
+// TokenRejection records whether GitHub rejected the caller's token during a
 // call.
-type TokenRefusal struct{ refused atomic.Bool }
+type TokenRejection struct{ rejected atomic.Bool }
 
-// Refused reports whether GitHub answered a request with 401, which RFC 6750
+// Rejected reports whether GitHub answered a request with 401, which RFC 6750
 // section 3.1 defines as an expired, revoked or otherwise invalid token.
-func (r *TokenRefusal) Refused() bool { return r.refused.Load() }
+func (r *TokenRejection) Rejected() bool { return r.rejected.Load() }
 
-// ContextWithTokenRefusal returns ctx with a record that the clients
+// ContextWithTokenRejection returns ctx with a record that the clients
 // NewCallerClient builds from it write to.
-func ContextWithTokenRefusal(ctx context.Context) (context.Context, *TokenRefusal) {
-	refusal := &TokenRefusal{}
-	return context.WithValue(ctx, refusalKey{}, refusal), refusal
+func ContextWithTokenRejection(ctx context.Context) (context.Context, *TokenRejection) {
+	rejection := &TokenRejection{}
+	return context.WithValue(ctx, rejectionKey{}, rejection), rejection
 }
 
 // apiHost is the only host whose 401 speaks about the caller's token: a
 // download redirects to storage hosts with credentials of their own.
 const apiHost = "api.github.com"
 
-type noteRefusal struct {
-	base    http.RoundTripper
-	refusal *TokenRefusal
+type recordRejection struct {
+	base      http.RoundTripper
+	rejection *TokenRejection
 }
 
-func (n noteRefusal) RoundTrip(req *http.Request) (*http.Response, error) {
+func (n recordRejection) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := n.base.RoundTrip(req)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && req.URL.Host == apiHost {
-		n.refusal.refused.Store(true)
+		n.rejection.rejected.Store(true)
 	}
 	return resp, err
 }
