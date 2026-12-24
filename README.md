@@ -519,6 +519,8 @@ Starts an MCP server exposing six tools: `list`, `sweep`, `remedy`, `rescue`, `m
 |------|---------|-------------|
 | `--transport` | `stdio` | `stdio` (JSON-RPC over stdin/stdout, for an MCP client that starts marge itself) or `streamable-http` (the MCP Streamable HTTP transport, what the Helm chart runs) |
 | `--http-addr` | `:8080` | Listen address for `streamable-http` |
+| `--github-oauth-client-id` | `MARGE_GITHUB_OAUTH_CLIENT_ID` | OAuth client ID of marge's GitHub App, for the [sign-in](#sign-in-of-the-served-endpoint) of `streamable-http` |
+| `--github-oauth-client-secret-file` | `MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE` | File holding that client's secret |
 
 Over `streamable-http` the MCP endpoint is `/mcp`; `/healthz` and `/readyz` answer the Kubernetes probes. The server stops on `SIGTERM`/`SIGINT` after draining in-flight requests for up to ten seconds.
 
@@ -526,12 +528,25 @@ Over `streamable-http` the MCP endpoint is `/mcp`; `/healthz` and `/readyz` answ
 
 A server that finds its executable replaced on disk (`marge self-update` renames the new binary over the path it started from) stops serving stale code: a call made after the replacement is refused with a message naming the restart, a call in flight is finished, and the server exits a second later so the host that started it starts the new binary. Every sweep result names the producing version as `marge_version`, and `marge self-update` prints the pid of a `marge serve` still running the replaced binary.
 
-**The two transports act as different people, because they serve a different number of them.** A `stdio` server is started by the person using it and serves that one person, so it acts with their own credential: the App when the environment carries one, otherwise `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. A `streamable-http` server serves everyone who reaches it, so only a per-request credential can be right: it acts with the token the caller presented as a `Bearer`, which is what muster attaches from the person's GitHub grant. A call that carries no token is answered with a sign-in error and never with a credential the process happens to hold -- a shared server that fell back would attribute one person's merges to whoever configured it.
+**The two transports act as different people, because they serve a different number of them.** A `stdio` server is started by the person using it and serves that one person, so it acts with their own credential: the App when the environment carries one, otherwise `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. A `streamable-http` server serves everyone who reaches it, so it only acts with the GitHub authorization of the person calling. A call that carries no token is answered with a sign-in error and never with a credential the process happens to hold -- a shared server that fell back would attribute one person's merges to whoever configured it.
 
 ```bash
 marge serve                                        # stdio, for a local MCP client
 marge serve --transport streamable-http --http-addr :8080
 ```
+
+`repos_file` names a file on the machine marge runs on, so a `streamable-http` server refuses it. Pass the entries as `repos`.
+
+#### Sign-in of the served endpoint
+
+With `OAUTH_ISSUER` set, a `streamable-http` server is an OAuth 2.1 resource server. A call carries a token of the platform's identity provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. An agent acting for a person is refused, because the grant is the person's own.
+
+It needs:
+
+- mcp-oauth's [`OAUTH_*` variables](https://pkg.go.dev/github.com/giantswarm/mcp-oauth/oauthconfig), with the authorization server on, `OAUTH_ENCRYPTION_KEY` set and the identity provider in `OAUTH_TRUSTED_ISSUERS`. Grants survive a restart only with Valkey storage
+- the OAuth client of marge's GitHub App, with the callback URL `<OAUTH_ISSUER>/connect/github/callback`
+
+Without `OAUTH_ISSUER`, the bearer token of a call is used as the person's GitHub token. This is deprecated.
 
 ### Other commands
 

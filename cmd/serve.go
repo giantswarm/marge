@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,7 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/health"
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/google/go-github/v93/github"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -24,11 +27,14 @@ import (
 	"github.com/giantswarm/marge/internal/policy"
 	"github.com/giantswarm/marge/internal/pr"
 	"github.com/giantswarm/marge/internal/process"
+	"github.com/giantswarm/marge/internal/signin"
 )
 
 func init() {
 	serveCmd.Flags().StringVar(&serveOpts.transport, "transport", transportStdio, "Transport: stdio or streamable-http")
 	serveCmd.Flags().StringVar(&serveOpts.httpAddr, "http-addr", ":8080", "Listen address for the streamable-http transport")
+	serveCmd.Flags().StringVar(&serveOpts.githubOAuthClientID, "github-oauth-client-id", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of marge's GitHub App, whose grants the streamable-http server holds for each person (MARGE_GITHUB_OAUTH_CLIENT_ID)")
+	serveCmd.Flags().StringVar(&serveOpts.githubOAuthClientSecretFile, "github-oauth-client-secret-file", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "File holding the GitHub App's OAuth client secret (MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
 	rootCmd.AddCommand(serveCmd)
 }
 
@@ -45,8 +51,10 @@ const (
 )
 
 var serveOpts struct {
-	transport string
-	httpAddr  string
+	transport                   string
+	httpAddr                    string
+	githubOAuthClientID         string
+	githubOAuthClientSecretFile string
 }
 
 var serveCmd = &cobra.Command{
@@ -64,7 +72,16 @@ Transports:
                    starts marge itself (default)
   streamable-http  the MCP Streamable HTTP transport on --http-addr, with the
                    endpoint at ` + mcpEndpoint + ` and liveness/readiness probes
-                   at /healthz and /readyz; this is what the Helm chart runs`,
+                   at /healthz and /readyz; this is what the Helm chart runs
+
+Sign-in of the streamable-http transport:
+  With OAUTH_ISSUER set, a call carries a token of the platform's identity
+  provider, configured with mcp-oauth's OAUTH_* variables. The server holds
+  each person's grant of marge's GitHub App and asks for a missing one with
+  its connect URL. This needs --github-oauth-client-id,
+  --github-oauth-client-secret-file and OAUTH_ENCRYPTION_KEY.
+  Without OAUTH_ISSUER, the bearer token of a call is the person's GitHub
+  token. This is deprecated.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// A server that finds its binary replaced cancels ctx and so stops
@@ -89,7 +106,12 @@ Transports:
 			}
 			return err
 		case transportStreamableHTTP:
-			return serveHTTP(ctx, newMCPServer(gh.NewCallerClient, guard), serveOpts.httpAddr, cmd.ErrOrStderr())
+			log := slog.New(slog.NewTextHandler(cmd.ErrOrStderr(), nil))
+			signIn, err := newSignIn(serveOpts.githubOAuthClientID, serveOpts.githubOAuthClientSecretFile, log)
+			if err != nil {
+				return err
+			}
+			return serveHTTP(ctx, signIn, serveOpts.httpAddr, log, guard)
 		default:
 			return fmt.Errorf("unknown transport %q: use %s or %s", serveOpts.transport, transportStdio, transportStreamableHTTP)
 		}
@@ -253,66 +275,126 @@ func markTool() mcp.Tool {
 // before validating it (CVE-2026-108859); the bound keeps that read small.
 const maxMCPBodyBytes = 1 << 20
 
-// httpHandler routes the MCP endpoint and the probe paths. Everything else
-// is a 404, so a misconfigured client gets a clear answer instead of an MCP
-// error.
-func httpHandler(mcpServer *server.MCPServer) (http.Handler, *server.StreamableHTTPServer) {
-	streamable := server.NewStreamableHTTPServer(mcpServer,
-		server.WithEndpointPath(mcpEndpoint),
-		// muster attaches the person's GitHub grant as a bearer on every
-		// JSON-RPC request. Carrying it on the context is what makes a
-		// served call the caller's own.
-		server.WithHTTPContextFunc(gh.ContextWithBearer),
-	)
-	ok := func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
+// newSignIn builds the sign-in from the OAUTH_* variables, or returns nil when
+// OAUTH_ISSUER is unset.
+func newSignIn(clientID, clientSecretFile string, log *slog.Logger) (*signin.SignIn, error) {
+	if os.Getenv("OAUTH_ISSUER") == "" {
+		if clientID != "" {
+			return nil, errors.New("--github-oauth-client-id needs OAUTH_ISSUER: a person's GitHub grant is kept under their verified identity")
+		}
+		log.Warn("deprecated: the bearer token of each call is used as the person's GitHub token; set OAUTH_ISSUER and --github-oauth-client-id")
+		return nil, nil
 	}
+	settings, err := oauthconfig.SettingsFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAuth settings: %w", err)
+	}
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAuth settings: %w", err)
+	}
+	return signin.New(signin.Config{
+		Settings:  settings,
+		MCPPath:   mcpEndpoint,
+		GitHubApp: oauthconfig.GitHubAppClientSettings{ClientID: clientID, ClientSecretFile: clientSecretFile},
+		Sealer:    sealer,
+		Logger:    log,
+	})
+}
+
+// refuseServerFiles refuses the argument that names a file: on a served
+// transport the path would be read on the server, not on the caller's machine.
+func refuseServerFiles(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if request.GetString("repos_file", "") != "" {
+			return mcp.NewToolResultError("repos_file is read on the machine marge runs on, so a served marge refuses it: pass the entries as repos"), nil
+		}
+		return next(ctx, request)
+	}
+}
+
+// httpServer is the served MCP endpoint with its probes and, with a sign-in,
+// the OAuth routes.
+type httpServer struct {
+	handler    http.Handler
+	streamable *server.StreamableHTTPServer
+	probes     *health.Health
+}
+
+// newHTTPServer routes the MCP endpoint, the probe paths and the routes of
+// signIn. Everything else is a 404, so a misconfigured client gets a clear
+// answer instead of an MCP error. A nil signIn takes the bearer of a call as
+// the person's GitHub token.
+func newHTTPServer(newClient clientFactory, signIn *signin.SignIn, options ...server.ServerOption) (*httpServer, error) {
+	origins := httpx.OriginPolicyFromEnv()
+	transport := []server.StreamableHTTPOption{
+		server.WithEndpointPath(mcpEndpoint),
+		server.WithAllowedHosts(origins.AllowedHosts...),
+	}
+	options = append(options, server.WithToolHandlerMiddleware(refuseServerFiles))
+	if signIn != nil {
+		options = append(options, server.WithToolHandlerMiddleware(signIn.WithCallerGrant()))
+		transport = append(transport, signIn.SessionOptions()...)
+	} else {
+		transport = append(transport, server.WithHTTPContextFunc(gh.ContextWithBearer))
+	}
+	streamable := server.NewStreamableHTTPServer(newMCPServer(newClient, options...), transport...)
+
+	guard := gh.RequireBearer
+	if signIn != nil {
+		guard = signIn.Protect
+	}
+	endpoint, err := httpx.ProtectOriginWith(guard(streamable), origins)
+	if err != nil {
+		return nil, fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", ok)
-	mux.HandleFunc("/readyz", ok)
-	mux.Handle(mcpEndpoint, http.MaxBytesHandler(gh.RequireBearer(streamable), maxMCPBodyBytes))
-	return mux, streamable
+	probes := health.New()
+	probes.Mount(mux)
+	mux.Handle(mcpEndpoint, http.MaxBytesHandler(endpoint, maxMCPBodyBytes))
+	if signIn != nil {
+		mux.Handle("/", signIn.Routes())
+	}
+	return &httpServer{handler: mux, streamable: streamable, probes: probes}, nil
 }
 
 // serveHTTP serves the MCP server over Streamable HTTP until ctx is done or
 // SIGINT/SIGTERM arrives, then drains in-flight requests for shutdownGrace.
 // No write timeout is set on purpose: a sweep tool call streams for as long
 // as the sweep runs.
-func serveHTTP(ctx context.Context, mcpServer *server.MCPServer, addr string, log io.Writer) error {
-	handler, streamable := httpHandler(mcpServer)
+func serveHTTP(ctx context.Context, signIn *signin.SignIn, addr string, log *slog.Logger, options ...server.ServerOption) (err error) {
+	if signIn != nil {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+			defer cancel()
+			err = errors.Join(err, signIn.Shutdown(cleanupCtx))
+		}()
+	}
+	served, err := newHTTPServer(gh.NewCallerClient, signIn, options...)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler,
+		Handler:           served.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	errc := make(chan error, 1)
-	go func() {
-		_, _ = fmt.Fprintf(log, "marge %s serving MCP over streamable HTTP on %s%s\n", version, addr, mcpEndpoint)
-		errc <- srv.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errc:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return fmt.Errorf("serving on %s: %w", addr, err)
-	case <-ctx.Done():
-	}
-
-	_, _ = fmt.Fprintln(log, "shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-	defer cancel()
-	streamable.CloseSessions(shutdownCtx)
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutting down: %w", err)
-	}
-	return nil
+	// The readiness probe reaches this listener, so it answers only once the
+	// server listens.
+	served.probes.SetReady(true)
+	log.Info("serving MCP over streamable HTTP", "version", version, "addr", addr, "path", mcpEndpoint, "signIn", signIn != nil)
+	base := func() context.Context { return context.WithoutCancel(ctx) }
+	return httpx.RunWithShutdown(ctx, srv, shutdownGrace, base, func(drain context.Context) error {
+		log.Info("shutting down")
+		served.probes.SetReady(false)
+		served.streamable.CloseSessions(drain)
+		return srv.Shutdown(drain)
+	})
 }
 
 // scopeArguments are the arguments that say what a call covers. list and

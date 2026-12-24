@@ -1,0 +1,35 @@
+package github
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+type answer int
+
+func (a answer) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: int(a), Body: http.NoBody}, nil
+}
+
+func TestNoteRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		url     string
+		status  int
+		refused bool
+	}{
+		"401 of the API":          {"https://api.github.com/user", http.StatusUnauthorized, true},
+		"403 of the API":          {"https://api.github.com/user", http.StatusForbidden, false},
+		"401 of a storage host":   {"https://logs.example.com/blob", http.StatusUnauthorized, false},
+		"a request that succeeds": {"https://api.github.com/user", http.StatusOK, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, refusal := ContextWithTokenRefusal(t.Context())
+			_, err := noteRefusal{base: answer(tc.status), refusal: refusal}.RoundTrip(httptest.NewRequest(http.MethodGet, tc.url, nil))
+			require.NoError(t, err)
+			require.Equal(t, tc.refused, refusal.Refused())
+		})
+	}
+}

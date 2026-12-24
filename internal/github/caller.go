@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/go-github/v93/github"
 )
@@ -53,7 +54,45 @@ func NewCallerClient(ctx context.Context) (*github.Client, error) {
 	if token == "" {
 		return nil, ErrNoCallerToken
 	}
-	return github.NewClient(github.WithTransport(SharedTransport()), github.WithAuthToken(token))
+	transport := SharedTransport()
+	if refusal, ok := ctx.Value(refusalKey{}).(*TokenRefusal); ok {
+		transport = noteRefusal{base: transport, refusal: refusal}
+	}
+	return github.NewClient(github.WithTransport(transport), github.WithAuthToken(token))
+}
+
+type refusalKey struct{}
+
+// TokenRefusal records whether GitHub refused the caller's token during a
+// call.
+type TokenRefusal struct{ refused atomic.Bool }
+
+// Refused reports whether GitHub answered a request with 401, which RFC 6750
+// section 3.1 defines as an expired, revoked or otherwise invalid token.
+func (r *TokenRefusal) Refused() bool { return r.refused.Load() }
+
+// ContextWithTokenRefusal returns ctx with a record that the clients
+// NewCallerClient builds from it write to.
+func ContextWithTokenRefusal(ctx context.Context) (context.Context, *TokenRefusal) {
+	refusal := &TokenRefusal{}
+	return context.WithValue(ctx, refusalKey{}, refusal), refusal
+}
+
+// apiHost is the only host whose 401 speaks about the caller's token: a
+// download redirects to storage hosts with credentials of their own.
+const apiHost = "api.github.com"
+
+type noteRefusal struct {
+	base    http.RoundTripper
+	refusal *TokenRefusal
+}
+
+func (n noteRefusal) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := n.base.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && req.URL.Host == apiHost {
+		n.refusal.refused.Store(true)
+	}
+	return resp, err
 }
 
 // bearerToken returns the credential of an Authorization header carrying the
