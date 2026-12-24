@@ -1,119 +1,54 @@
-# Default values for marge.
+# Defaults for marge. The workload, OAuth, Service, ServiceAccount, HTTPRoute,
+# ServiceMonitor, muster registration and NetworkPolicy values, and their
+# schemas, come from helm-mcp-lib.
 
-mcp:
-  # -- Run the MCP server: the Deployment, its Service and its NetworkPolicy. Turn it off on an installation that runs the scheduled sweep alone. Registering the server with a muster is the platform's job: an MCPServer that points at the Service URL, with the muster's own GitHub client.
+server:
+  # -- Run the MCP server: the Deployment and what belongs to it. Turn it off on an installation that runs the scheduled sweeps alone.
   enabled: true
 
-# -- Number of marge replicas. The MCP transport is stateful per session, so keep it at 1 unless a client-affine load balancer sits in front.
-replicaCount: 1
+github:
+  app:
+    # -- Existing Secret in the release namespace of the sweep GitHub App, with the keys `app-id`, `installation-id` and `private-key` (PEM). The scheduled sweeps act as this App and mint an installation token per repository; the MCP server never uses it.
+    secretName: ""
+  # -- The OAuth client of marge's GitHub App. The MCP server keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory a restart asks again, in Valkey they survive it. Required with `oauth.enabled`, and needs `replicaCount` 1.
+  oauth:  # @schema $ref: charts/helm-mcp-lib/schemas/githubOAuth.schema.json; skipProperties: true
+    client:
+      id: ""
+      secretKeyRef:
+        name: ""
+        key: clientSecret
 
-image:
-  # -- Registry of the marge image
-  registry: gsoci.azurecr.io
-  # -- Repository of the marge image
-  repository: giantswarm/marge
-  # -- Image pull policy
-  pullPolicy: IfNotPresent
-  # -- Overrides the image tag whose default is the chart appVersion.
-  tag: ""
+circleci:
+  tokenSecret:
+    # -- Existing Secret in the release namespace with a CircleCI API token, optional: lets marge inspect private CircleCI projects and retry auto-cancelled builds.
+    name: ""
+    # -- Key of the token in that Secret.
+    key: token
 
-# -- Image pull secrets for the pod
-imagePullSecrets: []
-# -- Overrides the chart name in resource names
-nameOverride: ""
-# -- Overrides the fully qualified resource name
-fullnameOverride: ""
-
-serviceAccount:
-  # -- Create a ServiceAccount for the pod. marge talks to GitHub and CircleCI only, so it needs no Kubernetes API access.
-  create: true
-  # -- Mount the ServiceAccount token into the pod
-  automount: false
-  # -- Annotations to add to the ServiceAccount
-  annotations: {}  # @schema additionalProperties: true
-  # -- Name of the ServiceAccount to use. Generated from the fullname when empty and create is true.
-  name: ""
-
-# -- Annotations to add to the pod
-podAnnotations: {}  # @schema additionalProperties: true
-# -- Labels to add to the pod
-podLabels: {}  # @schema additionalProperties: true
-
-# -- Pod-level security context (restricted Pod Security Standard)
-podSecurityContext:
-  runAsUser: 1000
-  runAsGroup: 1000
-  runAsNonRoot: true
-  fsGroup: 1000
-  seccompProfile:
-    type: RuntimeDefault
-
-# -- Container security context (restricted Pod Security Standard)
-securityContext:
-  readOnlyRootFilesystem: true
-  allowPrivilegeEscalation: false
-  runAsUser: 1000
-  runAsGroup: 1000
-  runAsNonRoot: true
-  seccompProfile:
-    type: RuntimeDefault
-  capabilities:
-    drop:
-      - ALL
-
-service:
-  # -- Service type
-  type: ClusterIP
-  # -- Service port; the container listens on 8080
-  port: 8080
-
-# -- Container resources. One pod answers every person reading the Bot PRs page at once, and a single read runs its GitHub requests in parallel, so the CPU limit bounds how many of those a pod can hold. The pod mounts an emptyDir on /tmp, so ephemeral-storage is bounded as well: a container that mounts one without both bounds is refused by the restricted policies.
-resources:
-  limits:
-    cpu: "2"
-    memory: 512Mi
-    ephemeral-storage: 1Gi
-  requests:
-    cpu: 100m
-    memory: 128Mi
-    ephemeral-storage: 50Mi
-
-# -- Node selector for the pod
-nodeSelector: {}  # @schema additionalProperties: true
-# -- Tolerations for the pod
-tolerations: []
-# -- Affinity for the pod
-affinity: {}  # @schema additionalProperties: true
-
+# Deprecated: use `github.app` and `circleci`.
 marge:
   github:
-    # -- GitHub token marge uses (needs the permissions listed in the repository README). The chart writes it into a Secret; prefer existingSecret in production. The scheduled sweeps ignore it and act as the App instead.
-    token: ""
-    # -- Name of an existing Secret holding the GitHub token. Takes precedence over token.
-    existingSecret: ""
-    # -- Key of the GitHub token inside existingSecret
-    existingSecretKey: "token"
     app:
-      # -- Numeric ID of the sweep GitHub App. Required by the scheduled sweeps, which mint an installation token per repository instead of holding a token.
+      # -- Deprecated: use `github.app.secretName`. Numeric ID of the sweep GitHub App.
       id: ""
-      # -- Numeric ID of the App's installation on the organization.
+      # -- Deprecated: use `github.app.secretName`. Numeric ID of the App's installation on the organization.
       installationId: ""
-      # -- PEM private key of the App. The chart writes it into a Secret; prefer existingSecret in production. The values of this item live in 1Password, in the Team Bumblebee vault, item "marge sweep GitHub App".
+      # -- Deprecated: use `github.app.secretName`. PEM private key of the App, which the chart writes into a Secret.
       privateKey: ""
-      # -- Name of an existing Secret holding the App credential. Takes precedence over the inline values, and must carry every key named below.
+      # -- Deprecated: use `github.app.secretName`. Name of an existing Secret holding the App credential under the keys named below.
       existingSecret: ""
-      # -- Key of the App ID inside the Secret
+      # -- Deprecated. Key of the App ID inside the Secret.
       idKey: "github-app-id"
-      # -- Key of the installation ID inside the Secret
+      # -- Deprecated. Key of the installation ID inside the Secret.
       installationIdKey: "github-app-installation-id"
-      # -- Key of the PEM private key inside the Secret
+      # -- Deprecated. Key of the PEM private key inside the Secret.
       privateKeyKey: "github-app-private-key"
   circleci:
-    # -- CircleCI API token, optional: lets marge inspect private CircleCI projects and retry auto-cancelled builds. The chart writes it into a Secret; prefer existingSecret in production.
+    # -- Deprecated: use `circleci.tokenSecret`. CircleCI API token, which the chart writes into a Secret.
     token: ""
-    # -- Name of an existing Secret holding the CircleCI token. Takes precedence over token.
+    # -- Deprecated: use `circleci.tokenSecret.name`.
     existingSecret: ""
-    # -- Key of the CircleCI token inside existingSecret
+    # -- Deprecated: use `circleci.tokenSecret.key`.
     existingSecretKey: "token"
 
 # Team summaries. A scheduled run posts one summary per team to klaus-gateway's
@@ -165,7 +100,7 @@ scheduleDefaults:
       memory: 128Mi
       ephemeral-storage: 50Mi
 
-# -- Scheduled runs, one CronJob each. An entry sweeps one team, so every team carries its own cadence and its own suspension. Needs marge.github.app. Stagger the expressions: every run acts as the same GitHub App and shares its rate limit.
+# -- Scheduled runs, one CronJob each. An entry sweeps one team, so every team carries its own cadence and its own suspension. Needs github.app. Stagger the expressions: every run acts as the same GitHub App and shares its rate limit.
 schedules: []
   # - name: bumblebee-sweep     # names the CronJob and its ServiceAccount
   #   team: bumblebee           # the team this run sweeps
@@ -179,8 +114,97 @@ schedules: []
   #   args: []
   #   tokenAudience: "kagent"   # mounts a projected token at /var/run/secrets/kagent
 
-networkPolicy:
-  # -- Create a NetworkPolicy: ingress to the MCP port from the selected namespaces, egress to DNS and HTTPS only (GitHub, CircleCI).
+# -- OAuth 2.1 (mcp-oauth), in helm-mcp-lib's `oauth` layout. On, the MCP
+# endpoint takes only access tokens issued for marge, people sign in with the
+# platform's OpenID Provider and marge keeps each person's GitHub grant
+# (`github.oauth.client`). Off, which is deprecated, the bearer of a call is
+# used as the person's GitHub token. A deployment whose callers still forward
+# Dex ID tokens sets `resourceServer.requireResourceAccessTokens: false` and
+# names the issuer and accepted audiences in `resourceServer.trustedIssuers`.
+# Dynamic client registration stays on for MCP clients that still register
+# this way.
+oauth:  # @schema hidden: true
+  enabled: false
+  authorizationServer:
+    dynamicClientRegistration:
+      enabled: true
+
+# -- The registration with muster. muster signs in to marge's own
+# authorization server and files the grant under the person
+# (`grantScope: subject`), so it forwards no ID token. A team's queue takes
+# longer to read than muster's default timeout.
+muster:  # @schema hidden: true
+  mcpServer:
+    enabled: false
+    name: marge
+    displayName: Marge
+    description: "Bot pull requests (Renovate, Align files, Herald, Dependabot) of a team, with your GitHub account: list them, sweep and merge the green ones, and remedy or rescue the rest"
+    toolPrefix: marge
+    timeout: 120
+    auth:
+      forwardToken: false
+      grantScope: subject
+
+# -- The NetworkPolicies of the server and of each scheduled run. Ingress to
+# the server: muster and agentgateway of any namespace on the `http` port,
+# alloy-metrics on `metrics`; a scheduled run takes none. Egress: 443
+# everywhere, for GitHub, CircleCI and an external Dex. The chart adds the
+# server's egress to Dex's own port and to Valkey with `oauth.enabled`, and to
+# the OTLP collector from `observability.otel.endpoint`: the Service's
+# namespace for an in-cluster `<svc>.<namespace>.svc` host, every address
+# otherwise.
+networkPolicy:  # @schema hidden: true
   enabled: true
-  # -- Namespaces allowed to reach the MCP port; an empty selector allows every namespace of the cluster.
-  ingressNamespaceSelector: {}  # @schema additionalProperties: true
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: muster
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentgateway
+      ports:
+        - port: http
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+              app.kubernetes.io/instance: alloy-metrics
+      ports:
+        - port: metrics
+          protocol: TCP
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - port: 443
+          protocol: TCP
+
+# -- The pod's security context over helm-mcp-lib's: the image runs as the
+# named user giantswarm, which `runAsNonRoot` checks only by its numeric IDs.
+podSecurityContext:  # @schema hidden: true
+  runAsUser: 1000
+  runAsGroup: 1000
+
+# -- The container's security context over helm-mcp-lib's, with the same IDs.
+securityContext:  # @schema hidden: true
+  runAsUser: 1000
+  runAsGroup: 1000
+
+# -- Container resources of the server. One pod answers every person reading the Bot PRs page at once, and a single read runs its GitHub requests in parallel, so the CPU limit bounds how many of those a pod can hold.
+resources:  # @schema hidden: true
+  limits:
+    cpu: "2"
+    memory: 512Mi
+    ephemeral-storage: 1Gi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+    ephemeral-storage: 50Mi

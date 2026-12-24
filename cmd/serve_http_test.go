@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mark3labs/mcp-go/server"
 
 	gh "github.com/giantswarm/marge/internal/github"
 )
@@ -19,9 +22,13 @@ import (
 // the Helm chart runs: the probe paths answer 200, an MCP initialize on the
 // endpoint answers with this server's name, and anything else is a 404.
 func TestHTTPHandler_probesAndInitialize(t *testing.T) {
-	handler, streamable := httpHandler(newMCPServer(gh.NewCallerClient))
-	t.Cleanup(func() { streamable.CloseSessions(context.Background()) })
-	srv := httptest.NewServer(handler)
+	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.probes.SetReady(true)
+	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
+	srv := httptest.NewServer(served.handler)
 	t.Cleanup(srv.Close)
 
 	for _, path := range []string{"/healthz", "/readyz"} {
@@ -29,10 +36,9 @@ func TestHTTPHandler_probesAndInitialize(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
 		}
-		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
-			t.Fatalf("GET %s = %d %q, want 200 ok", path, resp.StatusCode, body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, resp.StatusCode)
 		}
 	}
 
@@ -106,7 +112,9 @@ func TestServeHTTP_stopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	var log bytes.Buffer
-	go func() { done <- serveHTTP(ctx, newMCPServer(gh.NewCallerClient), addr, &log) }()
+	go func() {
+		done <- serveHTTP(ctx, nil, serveOptions{listen: addr, mcpPath: mcpEndpoint}, slog.New(slog.NewTextHandler(&log, nil)))
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -149,9 +157,13 @@ func TestServeRejectsUnknownTransport(t *testing.T) {
 // TestHTTPHandler_bodyIsBounded: a body beyond the bound is refused, and the
 // endpoint keeps answering.
 func TestHTTPHandler_bodyIsBounded(t *testing.T) {
-	handler, streamable := httpHandler(newMCPServer(gh.NewCallerClient))
-	t.Cleanup(func() { streamable.CloseSessions(context.Background()) })
-	srv := httptest.NewServer(handler)
+	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.probes.SetReady(true)
+	t.Cleanup(func() { served.streamable.CloseSessions(context.Background()) })
+	srv := httptest.NewServer(served.handler)
 	t.Cleanup(srv.Close)
 	post := func(body string) int {
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpEndpoint, strings.NewReader(body))
@@ -166,9 +178,9 @@ func TestHTTPHandler_bodyIsBounded(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", maxMCPBodyBytes) + `"}}`
-	if got := post(big); got < 400 {
-		t.Fatalf("oversized body = %d, want an error", got)
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", server.DefaultMaxRequestBodyBytes) + `"}}`
+	if got := post(big); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body = %d, want 413", got)
 	}
 	if got := post(`{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`); got != http.StatusOK {
 		t.Fatalf("initialize = %d, want 200", got)

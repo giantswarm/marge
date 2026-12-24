@@ -5,9 +5,20 @@
 
 {{ template "chart.description" . }}
 
-Runs `marge serve --transport streamable-http`: the `sweep` and `mark` MCP tools on `/mcp`, with `/healthz` and `/readyz` for the probes. Register the Service as a streamable-http MCP server in muster to make the tools available to people and agents.
+Runs `marge serve --transport streamable-http` with its MCP tools on `/mcp`, and one CronJob per scheduled sweep. The workload, OAuth, Service, HTTPRoute, ServiceMonitor, muster registration and NetworkPolicy values come from [helm-mcp-lib](https://github.com/giantswarm/helm-mcp-lib).
 
-marge needs a GitHub token with the permissions listed in the [repository README](https://github.com/giantswarm/marge#setup). Pass it inline (`marge.github.token`, the chart writes a Secret) or point at an existing Secret (`marge.github.existingSecret`, key `marge.github.existingSecretKey`). A CircleCI token (`marge.circleci.*`) is optional; it lets marge inspect private CircleCI projects and retry auto-cancelled builds.
+## Sign-in
+
+With `oauth.enabled`, the MCP endpoint takes only access tokens that marge issued for itself, people sign in with the platform's OpenID Provider, and marge keeps each person's grant of its GitHub App. This needs:
+
+- `oauth.authorizationServer.issuer`, marge's public https URL, reachable by the person's browser (`httpRoute`)
+- `oauth.authorizationServer.openIDProvider`, marge's own client at the OpenID Provider, with the redirect URI `<issuer>/oauth/callback`
+- `github.oauth.client`, the OAuth client of the GitHub App, with the callback URL `<issuer>/connect/github/callback`
+- `oauth.storage.type: valkey`, so the grants survive a restart
+
+`muster.mcpServer.enabled` registers the server with muster. With `oauth.enabled` off, which is deprecated, the bearer of a call is used as the person's GitHub token.
+
+A CircleCI token (`circleci.tokenSecret`) is optional; it lets marge inspect private CircleCI projects and retry auto-cancelled builds.
 
 ## The scheduled sweep
 
@@ -27,7 +38,7 @@ An entry takes the keys it does not set from `scheduleDefaults`, and overrides a
 
 A run sweeps one team: it classifies, approves, merges, refreshes stale branches, retries cancelled builds and applies the catalogue's rules. Every one of those steps acts through the GitHub or CircleCI API, so a scheduled run writes no code to any branch. The team's policy file in `giantswarm/github` says what may merge.
 
-The schedule acts as the App and never as a person. Set `marge.github.app` and the CronJob mints an installation token per repository, for one hour, and stores none. Without `marge.github.app` the chart refuses to render an enabled schedule. The App's credentials live in 1Password, in the `Team Bumblebee` vault, in the item `marge sweep GitHub App`; see [docs/github-app.md](https://github.com/giantswarm/marge/blob/main/docs/github-app.md).
+The schedule acts as the App and never as a person. Set `github.app.secretName` and the CronJob mints an installation token per repository, for one hour, and stores none. Without it the chart refuses to render an enabled schedule. The App's credentials live in 1Password, in the `Team Bumblebee` vault, in the item `marge sweep GitHub App`; see [docs/github-app.md](https://github.com/giantswarm/marge/blob/main/docs/github-app.md).
 
 Set `notices.gatewayURL` and each run posts one summary to the notices channel of the team's channel file, `teams/team-<name>.yaml`, for every team whose policy sets `summary: true`, through klaus-gateway's team-notice endpoint (`POST /notices`). The run authenticates as its own ServiceAccount: the CronJob projects a token for `notices.audience`, the gateway verifies it with a `TokenReview` and admits the ServiceAccounts its own `reviews.allowedCallers` names. The gateway holds the Slack app, so the chart holds no Slack token. A run that changed nothing posts nothing, and a team whose policy names no channel is reported in the run's log. A summary the gateway cannot take (a 5xx, or no answer in time) is retried a few times; one that still fails is logged with the summary and fails no run, while one the gateway refuses (a 4xx) fails the run. A run Kubernetes stopped at `activeDeadlineSeconds` is the exception: it posts what it had reached, and what it had not, because silence in the channel otherwise reads as "nothing changed". A scheduled run passes `--post-summary`, which a sweep by hand does not, so a manual sweep stays out of the team channels.
 

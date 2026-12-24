@@ -34,6 +34,7 @@ func changelogTool() mcp.Tool {
 		mcp.WithBoolean("dry_run",
 			mcp.Description("Return the line each PR would receive and write nothing (default: false)"),
 		),
+		mcp.WithOutputSchema[ChangelogResult](),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),

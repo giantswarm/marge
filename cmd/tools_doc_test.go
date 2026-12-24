@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"sync"
 	"testing"
 
@@ -33,4 +34,16 @@ func TestToolsDocIsCurrent(t *testing.T) {
 // budget of giantswarm/giantswarm#38592.
 func TestToolDescriptionBudgets(t *testing.T) {
 	require.NoError(t, tooldescmcpgo.CheckServer(docsServer(), tooldesc.DefaultBudget))
+}
+
+// TestToolConventions holds the tools to mcp-toolkit's conventions, except
+// that their arguments are snake_case, which callers depend on.
+func TestToolConventions(t *testing.T) {
+	err := tooldescmcpgo.CheckServerConventions(docsServer(), tooldesc.Conventions{})
+	if err == nil {
+		return
+	}
+	for violation := range strings.SplitSeq(err.Error(), "\n") {
+		require.Contains(t, violation, "is not camelCase")
+	}
 }

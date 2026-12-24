@@ -1,75 +1,58 @@
 {{/*
-Expand the name of the chart.
+marge's arguments, as a YAML list.
 */}}
-{{- define "marge.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
+{{- define "marge.args" -}}
+{{- $service := include "helm-mcp-lib.service.values" . | fromJson -}}
+{{- if $service.mcpPort -}}
+{{- fail "marge serves its probes and MCP on one listener: use service.port" -}}
+{{- end -}}
+- serve
+- --transport=streamable-http
+- --listen=:{{ int $service.port }}
+- --mcp-path={{ (include "helm-mcp-lib.mcp.values" . | fromJson).path }}
+{{- if (include "helm-mcp-lib.oauth.values" . | fromJson).enabled }}
+- --enable-oauth=true
 {{- end }}
+{{- with (include "marge.githubOAuthClient" . | fromJson).id }}
+- --github-oauth-client-id={{ . }}
+- --github-oauth-client-secret-file=/etc/marge/github-oauth-client/client-secret
+{{- end }}
+{{- end -}}
 
 {{/*
-Create a default fully qualified app name.
-We truncate at 63 chars because some Kubernetes name fields are limited to this (by the DNS naming spec).
-If release name contains chart name it will be used as a full name.
+The OAuth client of marge's GitHub App, as JSON {id, secretKeyRef}; {} without
+oauth.enabled, where the bearer of a call is the person's GitHub token. Fails
+on a sign-in the chart cannot run: the client and oauth.enabled need each
+other, the connect flow signs the person in at marge's own authorization
+server, and an MCP session is kept in the pod.
 */}}
-{{- define "marge.fullname" -}}
-{{- if .Values.fullnameOverride }}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- $name := default .Chart.Name .Values.nameOverride }}
-{{- if contains $name .Release.Name }}
-{{- .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- else }}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
-{{- end }}
-{{- end }}
-{{- end }}
-
-{{/*
-Create chart name and version as used by the chart label. A label value is at
-most 63 characters and begins and ends alphanumeric: the cut of a long version
-(a branch build's <version>-dev.<branch>.<date>.<time>.<sha>, or the
-<version>+<digest> helm-controller installs) can land on any run of ".", "_"
-(from "+") and "-", so the whole run is trimmed.
-*/}}
-{{- define "marge.chart" -}}
-{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimAll "-._" }}
-{{- end }}
-
-{{/*
-Common labels
-*/}}
-{{- define "marge.labels" -}}
-helm.sh/chart: {{ include "marge.chart" . }}
-{{ include "marge.selectorLabels" . }}
-{{- if .Chart.AppVersion }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-{{- end }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
-application.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
-{{- end }}
-
-{{/*
-Selector labels
-*/}}
-{{- define "marge.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "marge.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-{{- end }}
-
-{{/*
-Selector labels of the MCP server, which is the Deployment and the Service.
-The CronJob pods carry the same common labels, so the server's own selector
-names its component as well and never reaches them.
-*/}}
-{{- define "marge.serverSelectorLabels" -}}
-{{ include "marge.selectorLabels" . }}
-app.kubernetes.io/component: mcp
-{{- end }}
+{{- define "marge.githubOAuthClient" -}}
+{{- $client := .Values.github.oauth.client -}}
+{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
+{{- if $oauth.enabled -}}
+{{- $id := required "github.oauth.client.id is required with oauth.enabled: marge acts on GitHub with each person's grant of its App" $client.id -}}
+{{- $name := required "github.oauth.client.secretKeyRef.name is required with github.oauth.client.id" $client.secretKeyRef.name -}}
+{{- $key := required "github.oauth.client.secretKeyRef.key is required with github.oauth.client.id" $client.secretKeyRef.key -}}
+{{- if not $oauth.authorizationServer.enabled -}}
+{{- fail "github.oauth.client needs oauth.authorizationServer.enabled: the connect flow signs the person in there" -}}
+{{- end -}}
+{{- if ne (int (include "helm-mcp-lib.workload.values" . | fromJson).replicaCount) 1 -}}
+{{- fail "github.oauth.client needs replicaCount 1: an MCP session is kept in the pod" -}}
+{{- end -}}
+{{- toJson (dict "id" $id "secretKeyRef" (dict "name" $name "key" $key)) -}}
+{{- else -}}
+{{- if or $client.id $client.secretKeyRef.name -}}
+{{- fail "github.oauth.client needs oauth.enabled: a grant is kept under the person's verified identity" -}}
+{{- end -}}
+{{- toJson dict -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 Name of one scheduled sweep. Takes a dict of "context" and "component".
 */}}
 {{- define "marge.cronName" -}}
-{{- printf "%s-%s" (include "marge.fullname" .context) .component | trunc 52 | trimSuffix "-" }}
+{{- printf "%s-%s" (include "helm-mcp-lib.fullname" .context) .component | trunc 52 | trimSuffix "-" }}
 {{- end }}
 
 {{/*
@@ -80,21 +63,10 @@ Name of the ServiceAccount of one scheduled sweep.
 {{- end }}
 
 {{/*
-Create the name of the service account to use
-*/}}
-{{- define "marge.serviceAccountName" -}}
-{{- if .Values.serviceAccount.create }}
-{{- default (include "marge.fullname" .) .Values.serviceAccount.name }}
-{{- else }}
-{{- default "default" .Values.serviceAccount.name }}
-{{- end }}
-{{- end }}
-
-{{/*
 Name of the Secret the chart writes for inline tokens.
 */}}
 {{- define "marge.tokenSecretName" -}}
-{{- printf "%s-tokens" (include "marge.fullname" .) }}
+{{- printf "%s-tokens" (include "helm-mcp-lib.fullname" .) }}
 {{- end }}
 
 {{/*
@@ -102,13 +74,9 @@ Whether the chart writes its own token Secret: at least one inline credential
 is set and not overridden by an existing Secret.
 */}}
 {{- define "marge.writesTokenSecret" -}}
-{{- if or (include "marge.writesGitHubToken" .) (include "marge.writesCircleCIToken" .) (include "marge.writesAppCredential" .) -}}
+{{- if or (include "marge.writesCircleCIToken" .) (include "marge.writesAppCredential" .) -}}
 true
 {{- end -}}
-{{- end }}
-
-{{- define "marge.writesGitHubToken" -}}
-{{- if and .Values.marge.github.token (not .Values.marge.github.existingSecret) -}}true{{- end -}}
 {{- end }}
 
 {{- define "marge.writesCircleCIToken" -}}
@@ -117,45 +85,6 @@ true
 
 {{- define "marge.writesAppCredential" -}}
 {{- if and .Values.marge.github.app.privateKey (not .Values.marge.github.app.existingSecret) -}}true{{- end -}}
-{{- end }}
-
-{{/*
-Name of the Secret that holds the App credential, and the keys inside it.
-The App path is what the schedule runs as, so its Secret is resolved once
-here and read by both CronJobs.
-*/}}
-{{- define "marge.appSecretName" -}}
-{{- default (include "marge.tokenSecretName" .) .Values.marge.github.app.existingSecret }}
-{{- end }}
-
-{{/*
-Whether the App credential is configured at all. Without it a scheduled
-sweep has no identity to act as.
-*/}}
-{{- define "marge.hasAppCredential" -}}
-{{- if or .Values.marge.github.app.existingSecret .Values.marge.github.app.privateKey -}}
-true
-{{- end -}}
-{{- end }}
-
-{{/*
-Environment of the App credential. The private key is a file and never an
-environment variable: a PEM in the environment shows up in every process
-listing of the pod.
-*/}}
-{{- define "marge.appEnv" -}}
-- name: MARGE_GITHUB_APP_ID
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "marge.appSecretName" . }}
-      key: {{ .Values.marge.github.app.idKey }}
-- name: MARGE_GITHUB_APP_INSTALLATION_ID
-  valueFrom:
-    secretKeyRef:
-      name: {{ include "marge.appSecretName" . }}
-      key: {{ .Values.marge.github.app.installationIdKey }}
-- name: MARGE_GITHUB_APP_PRIVATE_KEY_FILE
-  value: /etc/marge/github-app/private-key.pem
 {{- end }}
 
 {{/*
@@ -168,19 +97,6 @@ configured, and the run then posts no summary.
   value: {{ .Values.notices.gatewayURL | quote }}
 - name: MARGE_NOTICES_TOKEN_FILE
   value: /var/run/secrets/klaus-gateway/token
-{{- end }}
-{{- end }}
-
-{{/*
-Environment of the CircleCI token, which is optional everywhere.
-*/}}
-{{- define "marge.circleciEnv" -}}
-{{- if or .Values.marge.circleci.existingSecret .Values.marge.circleci.token -}}
-- name: CIRCLECI_CLI_TOKEN
-  valueFrom:
-    secretKeyRef:
-      name: {{ default (include "marge.tokenSecretName" .) .Values.marge.circleci.existingSecret }}
-      key: {{ if .Values.marge.circleci.existingSecret }}{{ .Values.marge.circleci.existingSecretKey }}{{ else }}circleci-token{{ end }}
 {{- end }}
 {{- end }}
 
@@ -223,7 +139,7 @@ Refuses a scheduled run the chart cannot render, and names the entry.
 {{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $entry.name) }}
 {{- fail (printf "schedule entry %s has a name that cannot name a resource: use lowercase letters, digits and dashes." $entry.name) }}
 {{- end }}
-{{- $full := printf "%s-%s" (include "marge.fullname" .context) $entry.name }}
+{{- $full := printf "%s-%s" (include "helm-mcp-lib.fullname" .context) $entry.name }}
 {{- if ne $full (include "marge.cronName" (dict "context" .context "component" $entry.name)) }}
 {{- fail (printf "schedule entry %s makes a resource name of %d characters, and a CronJob name holds 52: a cut name collides with the next entry." $entry.name (len $full)) }}
 {{- end }}
@@ -239,18 +155,122 @@ Refuses a scheduled run the chart cannot render, and names the entry.
 {{- if and (not $entry.team) (not $entry.args) }}
 {{- fail (printf "schedule entry %s needs a team: the sweep it runs names one team, or args gives the whole command line." $entry.name) }}
 {{- end }}
-{{- if not (include "marge.hasAppCredential" .context) }}
-{{- fail (printf "schedule entry %s needs marge.github.app: set app.existingSecret, or app.id, app.installationId and app.privateKey. A scheduled run acts as the sweep App and never as a person." $entry.name) }}
+{{- if not (include "marge.githubApp" .context | fromJson).name }}
+{{- fail (printf "schedule entry %s needs the sweep App: set github.app.secretName. A scheduled run acts as the sweep App and never as a person." $entry.name) }}
 {{- end }}
 {{- end }}
 
 {{/*
+The sweep App's credential, as JSON {name, idKey, installationIdKey,
+privateKeyKey}: the Secret and its keys; no name while none is configured.
+github.app.secretName, else the deprecated marge.github.app.
+*/}}
+{{- define "marge.githubApp" -}}
+{{- $legacy := .Values.marge.github.app -}}
+{{- $legacyName := $legacy.existingSecret -}}
+{{- if and (not $legacyName) $legacy.privateKey -}}
+{{- $legacyName = include "marge.tokenSecretName" . -}}
+{{- end -}}
+{{- with .Values.github.app.secretName -}}
+{{- if $legacyName -}}
+{{- fail "configure only one of github.app and the deprecated marge.github.app" -}}
+{{- end -}}
+{{- toJson (dict "name" . "idKey" "app-id" "installationIdKey" "installation-id" "privateKeyKey" "private-key") -}}
+{{- else -}}
+{{- toJson (dict "name" $legacyName "idKey" $legacy.idKey "installationIdKey" $legacy.installationIdKey "privateKeyKey" $legacy.privateKeyKey) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Environment of the App credential. The private key is a file and never an
+environment variable: a PEM in the environment shows up in every process
+listing of the pod.
+*/}}
+{{- define "marge.appEnv" -}}
+{{- $app := include "marge.githubApp" . | fromJson -}}
+- name: MARGE_GITHUB_APP_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $app.name }}
+      key: {{ $app.idKey }}
+- name: MARGE_GITHUB_APP_INSTALLATION_ID
+  valueFrom:
+    secretKeyRef:
+      name: {{ $app.name }}
+      key: {{ $app.installationIdKey }}
+- name: MARGE_GITHUB_APP_PRIVATE_KEY_FILE
+  value: /etc/marge/github-app/private-key.pem
+{{- end }}
+
+{{/*
+Environment of the CircleCI token, which is optional everywhere:
+circleci.tokenSecret, else the deprecated marge.circleci.
+*/}}
+{{- define "marge.circleciEnv" -}}
+{{- $secret := .Values.circleci.tokenSecret -}}
+{{- $legacy := .Values.marge.circleci -}}
+{{- if or $legacy.existingSecret $legacy.token -}}
+{{- if $secret.name -}}
+{{- fail "configure only one of circleci.tokenSecret and the deprecated marge.circleci" -}}
+{{- end -}}
+{{- $secret = ternary (dict "name" $legacy.existingSecret "key" $legacy.existingSecretKey) (dict "name" (include "marge.tokenSecretName" .) "key" "circleci-token") (ne $legacy.existingSecret "") -}}
+{{- end -}}
+{{- if $secret.name -}}
+- name: CIRCLECI_CLI_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secret.name }}
+      key: {{ $secret.key }}
+{{- end }}
+{{- end }}
+
+{{/*
+Labels the pods of one scheduled run are selected by. Their name label is not
+the server's: helm-mcp-lib's Service, NetworkPolicy and ServiceMonitor select
+the server by name and instance alone. Takes a dict of "context" and "entry".
+*/}}
+{{- define "marge.scheduleSelectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-sweep" (include "helm-mcp-lib.name" .context | trunc 57 | trimSuffix "-") }}
+app.kubernetes.io/instance: {{ .context.Release.Name | quote }}
+app.kubernetes.io/component: {{ .entry.name }}
+{{- end }}
+
+{{/*
 Labels of one scheduled run. The team it sweeps is a label, so an alert on a
-failed run groups by team without reading the entry's name.
+failed run groups by team without reading the entry's name. Takes a dict of
+"context" and "entry".
 */}}
 {{- define "marge.scheduleLabels" -}}
-app.kubernetes.io/component: {{ .entry.name }}
-{{- with .entry.team }}
-marge.giantswarm.io/team: {{ . }}
+{{- $labels := mergeOverwrite (include "helm-mcp-lib.labels" .context | fromYaml) (include "marge.scheduleSelectorLabels" . | fromYaml) -}}
+{{- with .entry.team -}}
+{{- $_ := set $labels "marge.giantswarm.io/team" . -}}
+{{- end -}}
+{{- toYaml $labels -}}
 {{- end }}
-{{- end }}
+
+{{/*
+The egress rules the chart derives from the endpoints marge calls, as a JSON
+list of helm-mcp-lib.networkPolicy.egressRule: with oauth.enabled the OpenID
+Provider's issuer, and oauth.storage.valkey.address while Valkey is the
+storage; the OTLP collector of observability.otel.endpoint (default port 4317
+for grpc, 4318 for http/protobuf).
+*/}}
+{{- define "marge.networkPolicy.egress" -}}
+{{- $rules := list -}}
+{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
+{{- if $oauth.enabled -}}
+{{- $identity := dig "identity" dict (.Values.global | default dict) -}}
+{{- with $oauth.authorizationServer.openIDProvider.issuer | default (dig "issuerUrl" "" $identity) -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" .) | fromJson) -}}
+{{- end -}}
+{{- $storage := include "helm-mcp-lib.oauth.storage" . | fromJson -}}
+{{- if eq $storage.type "valkey" -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" $storage.valkey.address "defaultPort" 6379) | fromJson) -}}
+{{- end -}}
+{{- end -}}
+{{- $otel := include "helm-mcp-lib.otel.values" . | fromJson -}}
+{{- with $otel.endpoint -}}
+{{- $rules = append $rules (include "helm-mcp-lib.networkPolicy.egressRule" (dict "ctx" $ "url" . "defaultPort" (ternary 4318 4317 (hasPrefix "http/" $otel.protocol))) | fromJson) -}}
+{{- end -}}
+{{- toJson $rules -}}
+{{- end -}}

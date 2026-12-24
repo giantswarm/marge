@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,30 +13,52 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/giantswarm/mcp-oauth/instrumentation"
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/health"
+	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/google/go-github/v93/github"
 	"github.com/mark3labs/mcp-go/mcp"
+	mcpotel "github.com/mark3labs/mcp-go/otel"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel"
 
 	gh "github.com/giantswarm/marge/internal/github"
+	"github.com/giantswarm/marge/internal/oauthserver"
 	"github.com/giantswarm/marge/internal/policy"
 	"github.com/giantswarm/marge/internal/pr"
 	"github.com/giantswarm/marge/internal/process"
 )
 
 func init() {
-	serveCmd.Flags().StringVar(&serveOpts.transport, "transport", transportStdio, "Transport: stdio or streamable-http")
-	serveCmd.Flags().StringVar(&serveOpts.httpAddr, "http-addr", ":8080", "Listen address for the streamable-http transport")
+	f := serveCmd.Flags()
+	f.StringVar(&serveOpts.transport, "transport", transportStdio, "Transport: stdio or streamable-http")
+	f.StringVar(&serveOpts.listen, "listen", envOr("MARGE_LISTEN", ":8080"), "Listen address for the streamable-http transport (MARGE_LISTEN)")
+	f.StringVar(&serveOpts.listen, "http-addr", envOr("MARGE_LISTEN", ":8080"), "Listen address for the streamable-http transport")
+	_ = f.MarkDeprecated("http-addr", "use --listen")
+	f.StringVar(&serveOpts.mcpPath, "mcp-path", envOr("MARGE_MCP_PATH", mcpEndpoint), "Path of the MCP endpoint for the streamable-http transport (MARGE_MCP_PATH)")
+	f.BoolVar(&serveOpts.enableOAuth, "enable-oauth", os.Getenv("MARGE_OAUTH_ENABLED") == "true", "Require an OAuth 2.1 access token on the MCP endpoint (mcp-oauth, configured by the OAUTH_* variables) (MARGE_OAUTH_ENABLED)")
+	f.StringVar(&serveOpts.githubOAuthClientID, "github-oauth-client-id", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_ID"), "OAuth client ID of marge's GitHub App, whose grants the streamable-http server holds for each person; needs --enable-oauth (MARGE_GITHUB_OAUTH_CLIENT_ID)")
+	f.StringVar(&serveOpts.githubOAuthClientSecretFile, "github-oauth-client-secret-file", os.Getenv("MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE"), "File holding the GitHub App's OAuth client secret (MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE)")
 	rootCmd.AddCommand(serveCmd)
+}
+
+func envOr(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
 }
 
 const (
 	transportStdio          = "stdio"
 	transportStreamableHTTP = "streamable-http"
-	// mcpEndpoint is the path the streamable HTTP transport is served on;
-	// /healthz and /readyz answer the Kubernetes probes next to it.
+	// mcpEndpoint is the default path of the MCP endpoint; /healthz and
+	// /readyz answer the Kubernetes probes next to it.
 	mcpEndpoint = "/mcp"
 	// shutdownGrace bounds how long a stopping server waits for in-flight
 	// requests -- a sweep can run for minutes, but a terminating pod gets
@@ -44,10 +66,16 @@ const (
 	shutdownGrace = 10 * time.Second
 )
 
-var serveOpts struct {
-	transport string
-	httpAddr  string
+type serveOptions struct {
+	transport                   string
+	listen                      string
+	mcpPath                     string
+	enableOAuth                 bool
+	githubOAuthClientID         string
+	githubOAuthClientSecretFile string
 }
+
+var serveOpts serveOptions
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
@@ -62,9 +90,18 @@ the team's own format.
 Transports:
   stdio            JSON-RPC over stdin/stdout, for a local MCP client that
                    starts marge itself (default)
-  streamable-http  the MCP Streamable HTTP transport on --http-addr, with the
-                   endpoint at ` + mcpEndpoint + ` and liveness/readiness probes
-                   at /healthz and /readyz; this is what the Helm chart runs`,
+  streamable-http  the MCP Streamable HTTP transport on --listen, with the
+                   endpoint at --mcp-path and liveness/readiness probes
+                   at /healthz and /readyz; this is what the Helm chart runs
+
+Sign-in of the streamable-http transport:
+  With --enable-oauth, a call carries an access token issued for this server.
+  People sign in with the OpenID Provider that mcp-oauth's OAUTH_* variables
+  name. The server holds each person's grant of marge's GitHub App and asks for
+  a missing one with its connect URL. This needs --github-oauth-client-id,
+  --github-oauth-client-secret-file and OAUTH_ENCRYPTION_KEY.
+  Without --enable-oauth, the bearer token of a call is the person's GitHub
+  token. This is deprecated.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// A server that finds its binary replaced cancels ctx and so stops
@@ -89,7 +126,17 @@ Transports:
 			}
 			return err
 		case transportStreamableHTTP:
-			return serveHTTP(ctx, newMCPServer(gh.NewCallerClient, guard), serveOpts.httpAddr, cmd.ErrOrStderr())
+			flushTelemetry, err := initTelemetry(ctx)
+			if err != nil {
+				return err
+			}
+			defer flushTelemetry()
+			log := slog.Default()
+			oauth, err := newOAuthServer(serveOpts, log)
+			if err != nil {
+				return err
+			}
+			return serveHTTP(ctx, oauth, serveOpts, log, guard)
 		default:
 			return fmt.Errorf("unknown transport %q: use %s or %s", serveOpts.transport, transportStdio, transportStreamableHTTP)
 		}
@@ -110,13 +157,19 @@ type toolset struct {
 	newClient clientFactory
 }
 
+// instructions tell a client's model how the tools work together.
+const instructions = "marge drains the queue of bot pull requests (Renovate, Align files, Herald, Dependabot) on GitHub, as you. " +
+	"Start with list for a team or query scope; it writes nothing. sweep approves and merges what the team's policy allows, remedy applies one catalogue rule to one PR, changelog adds the release note entry. " +
+	"For a failure no rule fixes, rescue decides whether the PR may be fixed by hand and hands it over; record the outcome with mark. " +
+	"Every tool that writes takes dry_run."
+
 // newMCPServer builds the MCP server and its tools over newClient; the
 // transport is chosen by the caller.
 func newMCPServer(newClient clientFactory, options ...server.ServerOption) *server.MCPServer {
 	mcpServer := server.NewMCPServer(
 		"marge",
 		version,
-		append([]server.ServerOption{server.WithToolCapabilities(true), brandmcpgo.WithGiantSwarmIcon()}, options...)...,
+		append([]server.ServerOption{server.WithToolCapabilities(true), server.WithTracer(mcpotel.NewTracer(otel.Tracer("github.com/giantswarm/marge"))), brandmcpgo.WithGiantSwarmIcon(), server.WithInstructions(instructions), server.WithOutputSchemaValidation()}, options...)...,
 	)
 
 	tools := toolset{newClient: newClient}
@@ -149,6 +202,7 @@ func listTool() mcp.Tool {
 		mcp.WithBoolean("refresh",
 			mcp.Description("Classify every PR now instead of reading its stored marge/<class> label (default false); costs a PR and a check read per PR, adds evidence and policy."),
 		),
+		withEitherOutputSchema[SweepResult, TeamQueues](),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(true),
@@ -175,6 +229,7 @@ func remedyTool() mcp.Tool {
 		mcp.WithBoolean("dry_run",
 			mcp.Description("Report the rule that would apply and write nothing (default: false)"),
 		),
+		mcp.WithOutputSchema[SweepResult](),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -199,6 +254,7 @@ func rescueTool() mcp.Tool {
 		mcp.WithBoolean("dry_run",
 			mcp.Description("Return the handoff that would be made and write nothing: no label, no evidence comment, no rule action (default: false)"),
 		),
+		mcp.WithOutputSchema[SweepResult](),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -242,6 +298,7 @@ func markTool() mcp.Tool {
 		mcp.WithBoolean("dry_run",
 			mcp.Description("Return the marker that would be written, head SHA and fingerprint included, and post nothing (default: false)"),
 		),
+		mcp.WithOutputSchema[MarkResult](),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -249,70 +306,136 @@ func markTool() mcp.Tool {
 	)
 }
 
-// maxMCPBodyBytes bounds an MCP request body. mcp-go reads a POST body whole
-// before validating it (CVE-2026-108859); the bound keeps that read small.
-const maxMCPBodyBytes = 1 << 20
-
-// httpHandler routes the MCP endpoint and the probe paths. Everything else
-// is a 404, so a misconfigured client gets a clear answer instead of an MCP
-// error.
-func httpHandler(mcpServer *server.MCPServer) (http.Handler, *server.StreamableHTTPServer) {
-	streamable := server.NewStreamableHTTPServer(mcpServer,
-		server.WithEndpointPath(mcpEndpoint),
-		// muster attaches the person's GitHub grant as a bearer on every
-		// JSON-RPC request. Carrying it on the context is what makes a
-		// served call the caller's own.
-		server.WithHTTPContextFunc(gh.ContextWithBearer),
-	)
-	ok := func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok\n"))
+// newOAuthServer builds the OAuth server from the OAUTH_* variables,
+// or returns nil without --enable-oauth.
+func newOAuthServer(o serveOptions, log *slog.Logger) (*oauthserver.Server, error) {
+	if !o.enableOAuth {
+		if o.githubOAuthClientID != "" || os.Getenv("OAUTH_ISSUER") != "" {
+			return nil, errors.New("--github-oauth-client-id and OAUTH_ISSUER need --enable-oauth: without it the server takes GitHub tokens as bearers")
+		}
+		log.Warn("deprecated: the bearer token of each call is used as the person's GitHub token; set --enable-oauth and --github-oauth-client-id")
+		return nil, nil
 	}
+	settings, err := oauthconfig.SettingsFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAuth settings: %w", err)
+	}
+	settings.Instrumentation, err = instrumentation.New(instrumentation.Config{
+		Enabled: true, MeterProvider: otel.GetMeterProvider(), TracerProvider: otel.GetTracerProvider(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("OAuth instrumentation: %w", err)
+	}
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAuth settings: %w", err)
+	}
+	return oauthserver.New(oauthserver.Config{
+		Settings:  settings,
+		MCPPath:   o.mcpPath,
+		GitHubApp: oauthconfig.GitHubAppClientSettings{ClientID: o.githubOAuthClientID, ClientSecretFile: o.githubOAuthClientSecretFile},
+		Sealer:    sealer,
+		Logger:    log,
+	})
+}
+
+// refuseServerFiles refuses the argument that names a file: on a served
+// transport the path would be read on the server, not on the caller's machine.
+func refuseServerFiles(next server.ToolHandlerFunc) server.ToolHandlerFunc {
+	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if request.GetString("repos_file", "") != "" {
+			return mcp.NewToolResultError("repos_file is read on the machine marge runs on, so a served marge refuses it: pass the entries as repos"), nil
+		}
+		return next(ctx, request)
+	}
+}
+
+// httpServer is the served MCP endpoint with its probes and, with OAuth, the
+// routes of the OAuth server.
+type httpServer struct {
+	handler    http.Handler
+	streamable *server.StreamableHTTPServer
+	probes     *health.Health
+}
+
+// newHTTPServer routes the MCP endpoint, the probe paths and the routes of
+// oauth. Everything else is a 404, so a misconfigured client gets a clear
+// answer instead of an MCP error. A nil oauth takes the bearer of a call as
+// the person's GitHub token.
+func newHTTPServer(mcpPath string, newClient clientFactory, oauth *oauthserver.Server, options ...server.ServerOption) (*httpServer, error) {
+	origins := httpx.OriginPolicyFromEnv()
+	transport := []server.StreamableHTTPOption{
+		server.WithEndpointPath(mcpPath),
+		server.WithAllowedHosts(origins.AllowedHosts...),
+	}
+	// The first middleware is the outermost: the audit record covers every
+	// answer, a refusal and a request for the GitHub grant included.
+	options = append([]server.ServerOption{toolPolicy()}, options...)
+	options = append(options, server.WithToolHandlerMiddleware(refuseServerFiles))
+	if oauth != nil {
+		options = append(options, server.WithToolHandlerMiddleware(oauth.RequireGitHubGrant()))
+		transport = append(transport, oauth.SessionOptions()...)
+	} else {
+		transport = append(transport, server.WithStateLess(true), server.WithHTTPContextFunc(gh.ContextWithBearer))
+	}
+	streamable := server.NewStreamableHTTPServer(newMCPServer(newClient, options...), transport...)
+
+	guard := gh.RequireBearer
+	if oauth != nil {
+		guard = oauth.Protect
+	}
+	endpoint, err := httpx.ProtectOriginWith(guard(streamable), origins)
+	if err != nil {
+		return nil, fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", ok)
-	mux.HandleFunc("/readyz", ok)
-	mux.Handle(mcpEndpoint, http.MaxBytesHandler(gh.RequireBearer(streamable), maxMCPBodyBytes))
-	return mux, streamable
+	probes := health.New()
+	probes.Mount(mux)
+	mux.Handle(mcpPath, endpoint)
+	if oauth != nil {
+		mux.Handle("/", oauth.Routes())
+	}
+	return &httpServer{handler: mux, streamable: streamable, probes: probes}, nil
 }
 
 // serveHTTP serves the MCP server over Streamable HTTP until ctx is done or
 // SIGINT/SIGTERM arrives, then drains in-flight requests for shutdownGrace.
 // No write timeout is set on purpose: a sweep tool call streams for as long
 // as the sweep runs.
-func serveHTTP(ctx context.Context, mcpServer *server.MCPServer, addr string, log io.Writer) error {
-	handler, streamable := httpHandler(mcpServer)
+func serveHTTP(ctx context.Context, oauth *oauthserver.Server, o serveOptions, log *slog.Logger, options ...server.ServerOption) (err error) {
+	if oauth != nil {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
+			defer cancel()
+			err = errors.Join(err, oauth.Shutdown(cleanupCtx))
+		}()
+	}
+	served, err := newHTTPServer(o.mcpPath, gh.NewCallerClient, oauth, options...)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
+		Addr:              o.listen,
+		Handler:           tracing.HTTPHandler(served.handler, serviceName),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	errc := make(chan error, 1)
-	go func() {
-		_, _ = fmt.Fprintf(log, "marge %s serving MCP over streamable HTTP on %s%s\n", version, addr, mcpEndpoint)
-		errc <- srv.ListenAndServe()
-	}()
-
-	select {
-	case err := <-errc:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return fmt.Errorf("serving on %s: %w", addr, err)
-	case <-ctx.Done():
-	}
-
-	_, _ = fmt.Fprintln(log, "shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-	defer cancel()
-	streamable.CloseSessions(shutdownCtx)
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutting down: %w", err)
-	}
-	return nil
+	// The readiness probe reaches this listener, so it answers only once the
+	// server listens.
+	served.probes.SetReady(true)
+	log.Info("serving MCP over streamable HTTP", "version", version, "listen", o.listen, "path", o.mcpPath, "oauth", oauth != nil)
+	base := func() context.Context { return context.WithoutCancel(ctx) }
+	return httpx.RunWithShutdown(ctx, srv, shutdownGrace, base, func(drain context.Context) error {
+		log.Info("shutting down")
+		served.probes.SetReady(false)
+		served.streamable.CloseSessions(drain)
+		return srv.Shutdown(drain)
+	})
 }
 
 // scopeArguments are the arguments that say what a call covers. list and
@@ -373,6 +496,7 @@ func sweepTool() mcp.Tool {
 		mcp.WithString("security_patterns",
 			mcp.Description("Comma-separated case-insensitive substrings added to the built-in list that flags failing CI checks as security-related"),
 		),
+		withEitherOutputSchema[SweepResult, TeamQueues](),
 		mcp.WithReadOnlyHintAnnotation(false),
 		mcp.WithDestructiveHintAnnotation(true),
 		mcp.WithIdempotentHintAnnotation(false),
@@ -573,13 +697,24 @@ func errorText(ctx context.Context, err error) string {
 	return err.Error()
 }
 
-// result renders a value as the tool's JSON payload.
+// result renders a value as the tool's structured content, with its JSON as
+// text for a client that reads no structured content.
 func result(value any) (*mcp.CallToolResult, error) {
-	jsonBytes, err := json.Marshal(value)
-	if err != nil {
-		return mcp.NewToolResultError(fmt.Sprintf("marshaling result: %v", err)), nil
+	return mcp.NewToolResultStructuredOnly(value), nil
+}
+
+// withEitherOutputSchema declares a tool that answers an A or a B.
+func withEitherOutputSchema[A, B any]() mcp.ToolOption {
+	return func(tool *mcp.Tool) {
+		var a, b mcp.Tool
+		mcp.WithOutputSchema[A]()(&a)
+		mcp.WithOutputSchema[B]()(&b)
+		schema, err := json.Marshal(map[string]any{"type": "object", "anyOf": []any{a.OutputSchema, b.OutputSchema}})
+		if err != nil {
+			panic(err)
+		}
+		mcp.WithRawOutputSchema(schema)(tool)
 	}
-	return mcp.NewToolResultText(string(jsonBytes)), nil
 }
 
 // listRequest is what one call of the list tool asks the engine for: the
@@ -748,6 +883,25 @@ func (t toolset) handleRemedy(ctx context.Context, request mcp.CallToolRequest) 
 	return result(sweepResult)
 }
 
+// MarkResult is the marker one mark call wrote, or would write on a dry run.
+type MarkResult struct {
+	Owner    string `json:"owner"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	Outcome  string `json:"outcome"`
+	Tool     string `json:"tool"`
+	HeadSHA  string `json:"head_sha"`
+	At       string `json:"at"`
+	DryRun   bool   `json:"dry_run"`
+	PatchID  string `json:"patch_id,omitempty"`
+	ChangeID string `json:"change_id,omitempty"`
+	// CostUSD is absent when no cost was reported.
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
+	DurationS    int      `json:"duration_s,omitempty"`
+	DispatchedBy string   `json:"dispatched_by,omitempty"`
+	RunID        string   `json:"run_id,omitempty"`
+}
+
 func (t toolset) handleMark(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	req := parseMarkRequest(request)
 
@@ -761,35 +915,14 @@ func (t toolset) handleMark(ctx context.Context, request mcp.CallToolRequest) (*
 		return toolError(ctx, err), nil
 	}
 
-	written := map[string]any{
-		"owner":    owner,
-		"repo":     repo,
-		"number":   number,
-		"outcome":  marker.Outcome,
-		"tool":     marker.Tool,
-		"head_sha": marker.HeadSHA,
-		"at":       marker.At.Format(time.RFC3339),
-		"dry_run":  req.DryRun,
-	}
-	if marker.PatchID != "" {
-		written["patch_id"] = marker.PatchID
-	}
-	if marker.ChangeID != "" {
-		written["change_id"] = marker.ChangeID
-	}
-	if marker.CostUSD != nil {
-		written["cost_usd"] = *marker.CostUSD
-	}
-	if marker.DurationS > 0 {
-		written["duration_s"] = marker.DurationS
-	}
-	if marker.DispatchedBy != "" {
-		written["dispatched_by"] = marker.DispatchedBy
-	}
-	if marker.RunID != "" {
-		written["run_id"] = marker.RunID
-	}
-	return result(written)
+	return result(MarkResult{
+		Owner: owner, Repo: repo, Number: number,
+		Outcome: marker.Outcome, Tool: marker.Tool, HeadSHA: marker.HeadSHA,
+		At: marker.At.Format(time.RFC3339), DryRun: req.DryRun,
+		PatchID: marker.PatchID, ChangeID: marker.ChangeID,
+		CostUSD: marker.CostUSD, DurationS: marker.DurationS,
+		DispatchedBy: marker.DispatchedBy, RunID: marker.RunID,
+	})
 }
 
 // parseMarkRequest reads the arguments markTool declares. A cost left out

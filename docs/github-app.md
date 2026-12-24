@@ -2,13 +2,13 @@
 
 marge acts on GitHub through one GitHub App, owned by the `giantswarm`
 organization and installed on all repositories. The App is registered and its
-permissions are settled. The App serves the unattended path; the interactive path is the person's own token:
+permissions are settled. It serves two paths:
 
-- **Interactive.** Not the App. A person reaches marge through muster, and
-  muster attaches the GitHub grant that person already holds for the muster's
-  other GitHub-backed servers, minted by the shared OAuth client. The token
-  is the person's, with the person's own rights. The MCPServer that
-  registers marge is declared on the platform side, not by the chart.
+- **Interactive.** The App's OAuth client. A person authorizes the App once,
+  and marge acts with the user token that grant yields: the person's own
+  rights, bounded by the App's permissions. With `oauth.enabled` marge itself
+  is the client and keeps the grant. Without it, which is deprecated, muster
+  is the client and attaches the token to each call.
 - **Unattended.** Installation tokens, minted on demand from the private key,
   back the scheduled sweep and the weekly rescue run. GitHub sees the App.
 
@@ -214,16 +214,13 @@ the `Team Bumblebee` vault, in one item named `marge sweep GitHub App`.
 | Secret | Used by | Note |
 |---|---|---|
 | Private key (PEM) | the unattended path, to mint installation tokens | An App can hold several keys at once, which is what makes a rotation with no downtime possible |
-| OAuth client ID and client secret | nothing | muster signs people in with the shared `github-oauth-client`, because it keeps one client per issuer. The App's client stays registered and unused |
+| OAuth client ID and client secret | the interactive path, to obtain each person's grant | The chart reads them from `github.oauth.client`. With `oauth.enabled` off, muster's MCPServer names them instead |
 | Webhook secret | nothing | Webhooks are off. Keep the value; do not publish it |
 
-The chart puts them in the cluster. `marge.github.app.existingSecret` names a
-Secret that already holds `github-app-id`, `github-app-installation-id` and
-`github-app-private-key`, which is what a real installation uses;
-`marge.github.app.privateKey` and its siblings write them inline, for a test.
-The chart registers nothing with muster. The platform declares the
-MCPServer next to the muster's other GitHub-backed servers, with their shared
-client.
+The chart reads them from existing Secrets. `github.app.secretName` names the
+one with `app-id`, `installation-id` and `private-key`, and
+`github.oauth.client.secretKeyRef` the one with the OAuth client secret. The
+older `marge.github.app` values are deprecated.
 
 ### Rotation
 
@@ -270,14 +267,14 @@ address.
 
 ### The OAuth callback URLs
 
-The App holds one callback URL per muster that once hosted marge's sign-in,
-of the shape `https://<muster public URL>/oauth/proxy/callback`. Since muster
-signs people in with the shared client, these entries are unused. They stay
-registered and harmless: a callback URL grants nothing on its own.
+The App holds one callback URL per place that signs people in with its client:
 
-| muster | Callback URL |
+| Client | Callback URL |
 |--------|--------------|
-| gazelle | `https://muster.gazelle.awsprod.gigantic.io/oauth/proxy/callback` |
+| marge, with `oauth.enabled` | `<marge's OAuth issuer>/connect/github/callback` |
+| muster on gazelle, with `oauth.enabled` off | `https://muster.gazelle.awsprod.gigantic.io/oauth/proxy/callback` |
+
+Add marge's own URL before turning `oauth.enabled` on.
 
 A permission change is an edit to the manifest **and** to this record, in the
 same pull request. Apply it on the App's settings page afterwards. Every

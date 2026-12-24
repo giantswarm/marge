@@ -1,3 +1,5 @@
+{{- $workload := include "helm-mcp-lib.workload.values" . | fromJson }}
+{{- $app := include "marge.githubApp" . | fromJson }}
 {{- range $entry := (include "marge.schedules" . | fromYamlArray) }}
 {{- include "marge.checkSchedule" (dict "context" $ "entry" $entry) }}
 ---
@@ -6,8 +8,7 @@ kind: CronJob
 metadata:
   name: {{ include "marge.cronName" (dict "context" $ "component" $entry.name) }}
   labels:
-    {{- include "marge.labels" $ | nindent 4 }}
-    {{- include "marge.scheduleLabels" (dict "entry" $entry) | nindent 4 }}
+    {{- include "marge.scheduleLabels" (dict "context" $ "entry" $entry) | nindent 4 }}
 spec:
   schedule: {{ $entry.schedule | quote }}
   {{- with $entry.timeZone }}
@@ -25,31 +26,30 @@ spec:
       template:
         metadata:
           labels:
-            {{- include "marge.labels" $ | nindent 12 }}
-            {{- include "marge.scheduleLabels" (dict "entry" $entry) | nindent 12 }}
-            {{- with $.Values.podLabels }}
+            {{- include "marge.scheduleLabels" (dict "context" $ "entry" $entry) | nindent 12 }}
+            {{- with $workload.podLabels }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with $.Values.podAnnotations }}
+          {{- with $workload.podAnnotations }}
           annotations:
             {{- toYaml . | nindent 12 }}
           {{- end }}
         spec:
           restartPolicy: Never
-          {{- with $.Values.imagePullSecrets }}
+          {{- with $workload.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           serviceAccountName: {{ include "marge.cronServiceAccountName" (dict "context" $ "component" $entry.name) }}
           automountServiceAccountToken: false
           securityContext:
-            {{- toYaml $.Values.podSecurityContext | nindent 12 }}
+            {{- include "helm-mcp-lib.podSecurityContext" $ | nindent 12 }}
           containers:
             - name: {{ $.Chart.Name }}
               securityContext:
-                {{- toYaml $.Values.securityContext | nindent 16 }}
-              image: "{{ $.Values.image.registry }}/{{ $.Values.image.repository }}:{{ $.Values.image.tag | default $.Chart.AppVersion }}"
-              imagePullPolicy: {{ $.Values.image.pullPolicy }}
+                {{- include "helm-mcp-lib.securityContext" $ | nindent 16 }}
+              image: {{ include "helm-mcp-lib.image" $ | quote }}
+              imagePullPolicy: {{ $workload.image.pullPolicy }}
               args:
                 {{- with $entry.args }}
                 {{- toYaml . | nindent 16 }}
@@ -93,9 +93,9 @@ spec:
           volumes:
             - name: app-credential
               secret:
-                secretName: {{ include "marge.appSecretName" $ }}
+                secretName: {{ $app.name }}
                 items:
-                  - key: {{ $.Values.marge.github.app.privateKeyKey }}
+                  - key: {{ $app.privateKeyKey }}
                     path: private-key.pem
             {{- if $entry.tokenAudience }}
             # The agent platform gateway verifies this token against the
@@ -122,15 +122,15 @@ spec:
             {{- end }}
             - name: tmp
               emptyDir: {}
-          {{- with $.Values.nodeSelector }}
+          {{- with $workload.nodeSelector }}
           nodeSelector:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with $.Values.affinity }}
+          {{- with $workload.affinity }}
           affinity:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- with $.Values.tolerations }}
+          {{- with $workload.tolerations }}
           tolerations:
             {{- toYaml . | nindent 12 }}
           {{- end }}
