@@ -17,14 +17,14 @@ import (
 	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/stretchr/testify/require"
 
-	gh "github.com/giantswarm/marge/internal/github"
+	"github.com/giantswarm/marge/internal/oauthserver"
 )
 
 const oauthIssuer = "https://marge.test"
 
-// oauthServer serves marge with OAuth configured from the environment
-// and returns the URL of its MCP endpoint.
-func oauthServer(t *testing.T, idp *oauthtest.IdP) string {
+// newTestOAuthServer builds the OAuth server from the environment, with idp as
+// the OpenID Provider whose ID tokens it accepts.
+func newTestOAuthServer(t *testing.T, idp *oauthtest.IdP) *oauthserver.Server {
 	t.Helper()
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
@@ -39,16 +39,24 @@ func oauthServer(t *testing.T, idp *oauthtest.IdP) string {
 		"openIDProvider": true, "acceptedTypHeaders": []string{"", "JWT"}, "allowPrivateIPJWKSHosts": []string{oauthtest.IssuerHost},
 	}))
 
-	oauth, err := newOAuthServer(serveOptions{enableOAuth: true, mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
+	oauth, err := newOAuthServer(serveOptions{mcpPath: mcpEndpoint, githubOAuthClientID: "Iv1.app", githubOAuthClientSecretFile: secret}, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
-	require.NotNil(t, oauth)
 	t.Cleanup(func() { _ = oauth.Shutdown(context.WithoutCancel(t.Context())) })
-	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, oauth)
+	return oauth
+}
+
+// serveMCP serves marge and returns the URL of its MCP endpoint and the bearer
+// of a person signed in to it.
+func serveMCP(t *testing.T) (url, person string) {
+	t.Helper()
+	idp := oauthtest.New(t)
+	served, err := newHTTPServer(mcpEndpoint, newTestOAuthServer(t, idp))
 	require.NoError(t, err)
+	served.probes.SetReady(true)
 	t.Cleanup(func() { served.streamable.CloseSessions(context.WithoutCancel(t.Context())) })
 	srv := httptest.NewServer(served.handler)
 	t.Cleanup(srv.Close)
-	return srv.URL + mcpEndpoint
+	return srv.URL + mcpEndpoint, idp.IDToken(t, []string{"muster"}, nil)
 }
 
 func postMCP(t *testing.T, url, bearer, session, body string) (*http.Response, string) {
@@ -71,9 +79,7 @@ func postMCP(t *testing.T, url, bearer, session, body string) (*http.Response, s
 }
 
 func TestServeOAuth_asksForTheGitHubGrant(t *testing.T) {
-	idp := oauthtest.New(t)
-	url := oauthServer(t, idp)
-	person := idp.IDToken(t, []string{"muster"}, nil)
+	url, person := serveMCP(t)
 
 	refused, _ := postMCP(t, url, "ghu_token", "", `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	require.Equal(t, http.StatusUnauthorized, refused.StatusCode, "a GitHub token is not a bearer of this server")
@@ -109,26 +115,16 @@ func TestServeOAuth_asksForTheGitHubGrant(t *testing.T) {
 }
 
 func TestServe_refusesAFileOfTheServer(t *testing.T) {
-	served, err := newHTTPServer(mcpEndpoint, gh.NewCallerClient, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { served.streamable.CloseSessions(context.WithoutCancel(t.Context())) })
-	srv := httptest.NewServer(served.handler)
-	t.Cleanup(srv.Close)
+	url, person := serveMCP(t)
 
-	initialized, _ := postMCP(t, srv.URL+mcpEndpoint, "ghu_token", "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`)
-	_, body := postMCP(t, srv.URL+mcpEndpoint, "ghu_token", initialized.Header.Get("Mcp-Session-Id"), `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list","arguments":{"repos_file":"/etc/passwd"}}}`)
+	initialized, _ := postMCP(t, url, person, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`)
+	_, body := postMCP(t, url, person, initialized.Header.Get("Mcp-Session-Id"), `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list","arguments":{"repos_file":"/etc/passwd"}}}`)
 	require.Contains(t, body, "pass the entries as repos")
 }
 
-func TestNewOAuthServer_withoutOAuth(t *testing.T) {
-	t.Setenv("OAUTH_ISSUER", "")
-	log := slog.New(slog.DiscardHandler)
-	oauth, err := newOAuthServer(serveOptions{}, log)
-	require.NoError(t, err)
-	require.Nil(t, oauth)
-	_, err = newOAuthServer(serveOptions{githubOAuthClientID: "Iv1.app"}, log)
-	require.ErrorContains(t, err, "--enable-oauth")
-	t.Setenv("OAUTH_ISSUER", oauthIssuer)
-	_, err = newOAuthServer(serveOptions{}, log)
-	require.ErrorContains(t, err, "--enable-oauth")
+func TestNewOAuthServer_needsTheGitHubApp(t *testing.T) {
+	idp := oauthtest.New(t)
+	newTestOAuthServer(t, idp)
+	_, err := newOAuthServer(serveOptions{mcpPath: mcpEndpoint}, slog.New(slog.DiscardHandler))
+	require.ErrorContains(t, err, "GitHub App client")
 }

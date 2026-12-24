@@ -12,7 +12,7 @@ import (
 )
 
 // TestNewCallerClient_neverFallsBackToTheMachineIdentity is the guard the
-// served mode rests on: a call that carries no bearer is refused with the
+// served mode rests on: a call without the caller's token is refused with the
 // sign-in error even when the environment holds a token and a complete App
 // credential, either of which NewClient would happily authenticate as.
 func TestNewCallerClient_neverFallsBackToTheMachineIdentity(t *testing.T) {
@@ -37,7 +37,7 @@ func TestNewCallerClient_neverFallsBackToTheMachineIdentity(t *testing.T) {
 }
 
 // TestNewCallerClient_authenticatesAsTheCaller checks that the token the
-// caller presented is the one GitHub sees.
+// context carries is the one GitHub sees.
 func TestNewCallerClient_authenticatesAsTheCaller(t *testing.T) {
 	var seen string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,34 +59,4 @@ func TestNewCallerClient_authenticatesAsTheCaller(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, response.Body.Close())
 	require.Equal(t, "Bearer the-callers-grant", seen)
-}
-
-// TestContextWithBearer covers what arrives on the wire: muster sends the
-// grant as a Bearer credential, a header in another scheme is not a token,
-// and an absent one leaves the context as it was.
-func TestContextWithBearer(t *testing.T) {
-	tests := []struct {
-		name   string
-		header string
-		want   string
-	}{
-		{"no header", "", ""},
-		{"bearer", "Bearer gho_the-grant", "gho_the-grant"},
-		{"lowercase scheme", "bearer gho_the-grant", "gho_the-grant"},
-		{"surrounding space", "  Bearer   gho_the-grant  ", "gho_the-grant"},
-		{"basic is not a bearer", "Basic dXNlcjpwYXNz", ""},
-		{"token scheme is not a bearer", "token gho_the-grant", ""},
-		{"scheme without a credential", "Bearer", ""},
-		{"empty credential", "Bearer   ", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-			if tt.header != "" {
-				request.Header.Set("Authorization", tt.header)
-			}
-			require.Equal(t, tt.want, CallerToken(ContextWithBearer(t.Context(), request)))
-		})
-	}
 }

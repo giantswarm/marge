@@ -6,12 +6,8 @@ selector is immutable, and released charts carry that label in it.
 */}}
 {{- if .Values.server.enabled }}
 {{- $client := include "marge.githubOAuthClient" . | fromJson }}
-{{- $volumeMounts := list }}
-{{- $volumes := list }}
-{{- if $client.id }}
-{{- $volumeMounts = append $volumeMounts (dict "name" "github-oauth-client" "mountPath" "/etc/marge/github-oauth-client" "readOnly" true) }}
-{{- $volumes = append $volumes (dict "name" "github-oauth-client" "secret" (dict "secretName" $client.secretKeyRef.name "defaultMode" 0440 "items" (list (dict "key" $client.secretKeyRef.key "path" "client-secret")))) }}
-{{- end }}
+{{- $volumeMounts := list (dict "name" "github-oauth-client" "mountPath" "/etc/marge/github-oauth-client" "readOnly" true) }}
+{{- $volumes := list (dict "name" "github-oauth-client" "secret" (dict "secretName" $client.secretKeyRef.name "defaultMode" 0440 "items" (list (dict "key" $client.secretKeyRef.key "path" "client-secret")))) }}
 {{- $component := dict "app.kubernetes.io/component" "mcp" }}
 {{- $deployment := include "helm-mcp-lib.deployment" (dict "ctx" . "args" (include "marge.args" . | fromYamlArray) "env" (include "marge.circleciEnv" . | fromYamlArray) "podLabels" $component "volumeMounts" $volumeMounts "volumes" $volumes) | fromYaml }}
 {{- $_ := merge $deployment.spec.selector.matchLabels $component }}

@@ -5687,7 +5687,7 @@
                 "oauth": {
                     "$ref": "#/$defs/githubOAuth.schema.json",
                     "type": "object",
-                    "description": "The OAuth client of marge's GitHub App. The MCP server keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory a restart asks again, in Valkey they survive it. Required with `oauth.enabled`, and needs `replicaCount` 1.",
+                    "description": "The OAuth client of marge's GitHub App. The MCP server keeps each person's grant of the App and asks for a missing one with a URL mode elicitation of `<oauth issuer>/connect/github`. Register `<oauth issuer>/connect/github/callback` as the App's callback URL. `client.id` is the App's client ID, `client.secretKeyRef` the Secret in the release namespace with its client secret. The grants are sealed with the OAuth encryption key (`oauth.encryptionKey`) and kept in the OAuth storage (`oauth.storage`): in memory a restart asks again, in Valkey they survive it. Required with `server.enabled`, and needs `replicaCount` 1.",
                     "unevaluatedProperties": false
                 }
             }

@@ -45,7 +45,7 @@ make install
 
 The `marge` Helm chart in the [giantswarm catalog](https://github.com/giantswarm/giantswarm-catalog) runs `marge serve` over the MCP Streamable HTTP transport behind a `ClusterIP` Service, and one CronJob per scheduled sweep. The server acts on GitHub as the person calling it, with their own rights. The sweep App backs the scheduled runs only.
 
-With `oauth.enabled`, marge issues its own access tokens, a person signs in to it with the platform's OpenID Provider, and marge keeps their grant of its GitHub App (`github.oauth.client`); see [Sign-in of the served endpoint](#sign-in-of-the-served-endpoint). `muster.mcpServer.enabled` registers the server with [muster](https://github.com/giantswarm/muster), which files the grant under the person, so every later session reuses it. With `oauth.enabled` off, which is deprecated, the platform registers the server itself, and muster attaches the person's GitHub token to each call. See [helm/marge/README.md](helm/marge/README.md) for every value.
+marge issues its own access tokens, a person signs in to it with the platform's OpenID Provider, and marge keeps their grant of its GitHub App (`github.oauth.client`); see [Sign-in of the served endpoint](#sign-in-of-the-served-endpoint). `muster.mcpServer.enabled` registers the server with [muster](https://github.com/giantswarm/muster), which files the grant under the person, so every later session reuses it. See [helm/marge/README.md](helm/marge/README.md) for every value.
 
 ## Setup
 
@@ -520,7 +520,6 @@ Starts an MCP server exposing six tools: `list`, `sweep`, `remedy`, `rescue`, `m
 | `--transport` | `stdio` | `stdio` (JSON-RPC over stdin/stdout, for an MCP client that starts marge itself) or `streamable-http` (the MCP Streamable HTTP transport, what the Helm chart runs) |
 | `--listen` | `:8080` (`MARGE_LISTEN`) | Listen address for `streamable-http`; `--http-addr` is its deprecated name |
 | `--mcp-path` | `/mcp` (`MARGE_MCP_PATH`) | Path of the MCP endpoint for `streamable-http` |
-| `--enable-oauth` | `false` (`MARGE_OAUTH_ENABLED`) | Require an OAuth 2.1 access token; see [sign-in](#sign-in-of-the-served-endpoint) |
 | `--github-oauth-client-id` | (`MARGE_GITHUB_OAUTH_CLIENT_ID`) | OAuth client ID of marge's GitHub App, for the [sign-in](#sign-in-of-the-served-endpoint) of `streamable-http` |
 | `--github-oauth-client-secret-file` | (`MARGE_GITHUB_OAUTH_CLIENT_SECRET_FILE`) | File holding that client's secret |
 
@@ -530,18 +529,18 @@ Over `streamable-http` the MCP endpoint is `/mcp`; `/healthz` and `/readyz` answ
 
 A server that finds its executable replaced on disk (`marge self-update` renames the new binary over the path it started from) stops serving stale code: a call made after the replacement is refused with a message naming the restart, a call in flight is finished, and the server exits a second later so the host that started it starts the new binary. Every sweep result names the producing version as `marge_version`, and `marge self-update` prints the pid of a `marge serve` still running the replaced binary.
 
-**The two transports act as different people, because they serve a different number of them.** A `stdio` server is started by the person using it and serves that one person, so it acts with their own credential: the App when the environment carries one, otherwise `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. A `streamable-http` server serves everyone who reaches it, so it only acts with the GitHub authorization of the person calling. A call that carries no token is answered with a sign-in error and never with a credential the process happens to hold -- a shared server that fell back would attribute one person's merges to whoever configured it.
+**The two transports act as different people, because they serve a different number of them.** A `stdio` server is started by the person using it and serves that one person, so it acts with their own credential: the App when the environment carries one, otherwise `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. A `streamable-http` server serves everyone who reaches it, so it only acts with the GitHub authorization of the person calling. A call without an access token is refused, and a tool never falls back to a credential the process happens to hold -- a shared server that fell back would attribute one person's merges to whoever configured it.
 
 ```bash
 marge serve                                        # stdio, for a local MCP client
-marge serve --transport streamable-http --listen :8080
+marge serve --transport streamable-http --listen :8080   # needs the sign-in settings below
 ```
 
 `repos_file` names a file on the machine marge runs on, so a `streamable-http` server refuses it. Pass the entries as `repos`.
 
 #### Sign-in of the served endpoint
 
-With `--enable-oauth`, a `streamable-http` server is an OAuth 2.1 resource server and the authorization server that issues its access tokens. People sign in with the platform's OpenID Provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. A token that names an acting agent (the `act` claim, [RFC 8693 section 4.1](https://www.rfc-editor.org/rfc/rfc8693#section-4.1)) gets no GitHub access, because the grant is the person's own. A token without that claim counts as the person, also when an agent sends the call through muster: muster signs in to marge as the person, and its token names no agent.
+A `streamable-http` server is an OAuth 2.1 resource server and the authorization server that issues its access tokens. People sign in with the platform's OpenID Provider, and a GitHub token is refused. The server holds each person's grant of marge's GitHub App itself. A call without a grant answers with a URL mode elicitation of the connect URL, `<OAUTH_ISSUER>/connect/github`, and a client without URL mode gets an error without the URL. A grant GitHub refuses is dropped and asked for again. A token that names an acting agent (the `act` claim, [RFC 8693 section 4.1](https://www.rfc-editor.org/rfc/rfc8693#section-4.1)) gets no GitHub access, because the grant is the person's own. A token without that claim counts as the person, also when an agent sends the call through muster: muster signs in to marge as the person, and its token names no agent.
 
 It needs:
 
@@ -549,7 +548,7 @@ It needs:
 - `OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS=true`, which the chart sets, so that only tokens issued for marge are accepted. MCP requires this. Turn it off only while a caller still forwards ID tokens, and list their issuer in `OAUTH_TRUSTED_ISSUERS`
 - the OAuth client of marge's GitHub App, with the callback URL `<OAUTH_ISSUER>/connect/github/callback`
 
-Without `--enable-oauth`, the bearer token of a call is used as the person's GitHub token. This is deprecated.
+Nothing in the storage needs a backup. After the storage or `OAUTH_ENCRYPTION_KEY` is lost, each person signs in and approves the GitHub App once more. A person who revoked the App on GitHub is asked for it again on their next call.
 
 #### Telemetry
 

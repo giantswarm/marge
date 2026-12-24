@@ -2,6 +2,8 @@ replace-chart-version-with-git: true
 replace-app-version-with-git: true
 generate-metadata: true
 chart-dir: ./helm/marge
+# The MCP server needs its sign-in settings, so the default values do not render.
+helm-template-extra-values: [./helm/marge/ci/ci-values.yaml]
 destination: ./build
 # CI overwrites this, check .circleci/config.yaml
 catalog-base-url: https://giantswarm.github.io/giantswarm-catalog/
